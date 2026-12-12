@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import { NinjaNightTransition, NIGHT_SWITCH_MS, NIGHT_TRANSITION_MS } from "@/components/NinjaNightTransition";
 
 export type Theme = "light" | "dark" | "cinematic";
 
@@ -60,9 +61,30 @@ export function ThemeProvider({
     return defaultTheme;
   });
 
+  const [nightTransition, setNightTransition] = useState(false);
+  const nightTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const pendingNight = useRef(false);
+  const cancelNight = () => {
+    nightTimers.current.forEach(clearTimeout);
+    nightTimers.current = [];
+    pendingNight.current = false;
+    setNightTransition(false);
+  };
+
+  useEffect(() => () => {
+    nightTimers.current.forEach(clearTimeout);
+    nightTimers.current = [];
+    pendingNight.current = false;
+  }, []);
+
   // Listen to route changes via popstate and update theme
   useEffect(() => {
     const handleRouteChange = () => {
+      // Cancel an in-flight animation before changing routes, applying the requested preference.
+      if (pendingNight.current) {
+        localStorage.setItem(STORAGE_KEY, "dark");
+        cancelNight();
+      }
       const isMarketing = isMarketingRoute(window.location.pathname);
       
       if (isMarketing) {
@@ -121,34 +143,43 @@ export function ThemeProvider({
   }, [theme, switchable]);
 
   const setTheme = (newTheme: Theme) => {
-    const isMarketing = isMarketingRoute(window.location.pathname);
-    
-    // Prevent theme changes on marketing pages
-    if (isMarketing) {
+    if (isMarketingRoute(window.location.pathname)) {
       console.warn("Theme changes are disabled on marketing pages");
       return;
     }
-    setThemeState(newTheme);
+    if (pendingNight.current && newTheme === "dark") return;
+    if (pendingNight.current) cancelNight();
+    if (newTheme === theme) return;
+
+    const reducedMotion = typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (newTheme !== "dark" || reducedMotion) {
+      setThemeState(newTheme);
+      return;
+    }
+
+    pendingNight.current = true;
+    setNightTransition(true);
+    // Apply the actual dark theme only once the shadow covers the screen.
+    nightTimers.current = [
+      setTimeout(() => setThemeState("dark"), NIGHT_SWITCH_MS),
+      setTimeout(() => {
+        pendingNight.current = false;
+        nightTimers.current = [];
+        setNightTransition(false);
+      }, NIGHT_TRANSITION_MS),
+    ];
   };
 
   const cycleTheme = () => {
-    const isMarketing = isMarketingRoute(window.location.pathname);
-    
-    // Prevent theme changes on marketing pages
-    if (isMarketing) {
-      console.warn("Theme changes are disabled on marketing pages");
-      return;
-    }
-    setThemeState(prev => {
-      if (prev === "light") return "dark";
-      if (prev === "dark") return "cinematic";
-      return "light";
-    });
+    const current = pendingNight.current ? "dark" : theme;
+    setTheme(current === "light" ? "dark" : current === "dark" ? "cinematic" : "light");
   };
 
   return (
     <ThemeContext.Provider value={{ theme, setTheme, cycleTheme, switchable }}>
       {children}
+      {nightTransition && <NinjaNightTransition />}
     </ThemeContext.Provider>
   );
 }
