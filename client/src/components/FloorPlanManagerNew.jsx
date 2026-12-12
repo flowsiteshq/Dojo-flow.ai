@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { X, Users, Target, CheckCircle2, Plus, Minus } from 'lucide-react';
 import { toast } from 'sonner';
+import FloorPlan3D from './FloorPlan3D';
 
 const API_URL = '/api';
 
@@ -162,6 +163,7 @@ function StudentSidebar({ student, isOpen, onClose }) {
 
 const FloorPlanManager = ({ isOpen, onClose, classId, className }) => {
   const [loading, setLoading] = useState(false);
+  const [viewMode, setViewMode] = useState('2d');
   const [floorPlan, setFloorPlan] = useState(null);
   const [bagPositions, setBagPositions] = useState([]);
   const [assignments, setAssignments] = useState([]);
@@ -317,7 +319,7 @@ const FloorPlanManager = ({ isOpen, onClose, classId, className }) => {
   const totalBagLengthFt = bagLengthFt + clearanceFt;
   
   // Calculate optimal grid layout
-  const bagsPerRow = Math.floor(roomWidth / totalBagWidthFt);
+  const bagsPerRow = Math.max(1, Math.floor(roomWidth / totalBagWidthFt));
   const bagsPerCol = Math.floor(roomLength / totalBagLengthFt);
   const maxBagsFit = bagsPerRow * bagsPerCol;
   
@@ -553,8 +555,16 @@ const FloorPlanManager = ({ isOpen, onClose, classId, className }) => {
                 <div className="rounded-2xl border border-white/10 bg-white/5 backdrop-blur-xl p-4">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-sm uppercase tracking-wider text-white/60">Floor Layout</h3>
-                    <div className="text-xs text-white/50">{totalBags} bags • {floorPlan?.width_feet}ft × {floorPlan?.length_feet}ft</div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="text-xs text-white/50">{totalBags} bags • {floorPlan?.width_feet}ft × {floorPlan?.length_feet}ft</div>
+                      <div className="flex rounded-lg border border-white/15 bg-slate-900 p-1" role="group" aria-label="Floor plan display mode">
+                        {['2d', '3d'].map(mode => <button type="button" key={mode} aria-pressed={viewMode === mode} onClick={() => setViewMode(mode)} className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${viewMode === mode ? 'bg-teal-500/25 text-teal-200' : 'text-white/60 hover:text-white'}`}>{mode.toUpperCase()}</button>)}
+                      </div>
+                    </div>
                   </div>
+                  {viewMode === '3d' ? (
+                    <FloorPlan3D width={floorPlan?.width_feet} length={floorPlan?.length_feet} bagPositions={bagPositions} totalBags={totalBags} clearance={clearanceFt} assignments={assignments} onBagClick={setSelectedBag} />
+                  ) : (
                   <div 
                     className="rounded-2xl border border-white/10 bg-gradient-to-b from-white/5 to-white/0 relative overflow-hidden p-6 flex items-center justify-center"
                     style={{ cursor: zoom > 1 ? (isPanning ? 'grabbing' : 'grab') : 'default' }}
@@ -710,6 +720,7 @@ const FloorPlanManager = ({ isOpen, onClose, classId, className }) => {
                       </div>
                     </div>
                   </div>
+                  )}
                 </div>
 
                 {/* Student Roster */}
