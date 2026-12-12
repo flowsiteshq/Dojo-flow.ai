@@ -110,7 +110,6 @@ function hideOverlay() {
  */
 export function highlight(selector: string): () => void {
   ensureStyles();
-  showOverlay();
   const el = document.querySelector(selector) as HTMLElement | null;
   if (el) {
     el.classList.add(HIGHLIGHT_CLASS);
@@ -293,15 +292,15 @@ export function waitForClick(
   selector: string,
   callback: () => void
 ): () => void {
-  const el = document.querySelector(selector);
-  if (!el) return () => {};
-
-  const handler = () => {
-    el.removeEventListener("click", handler);
+  // Delegate so a lazy-loaded button or dialog can appear after the step begins.
+  const handler = (event: MouseEvent) => {
+    const element = event.target;
+    if (!(element instanceof Element) || !element.closest(selector)) return;
+    document.removeEventListener("click", handler, true);
     callback();
   };
-  el.addEventListener("click", handler);
-  return () => el.removeEventListener("click", handler);
+  document.addEventListener("click", handler, true);
+  return () => document.removeEventListener("click", handler, true);
 }
 
 // ─── waitForSubmit ────────────────────────────────────────────────────────────

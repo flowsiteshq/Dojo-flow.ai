@@ -25,7 +25,7 @@ import {
   useCallback,
   ReactNode,
 } from "react";
-import { useLocation } from "wouter";
+import { useLocation, useNavigate } from "react-router-dom";
 import { trpc } from "@/lib/trpc";
 import {
   TUTORIAL_REGISTRY,
@@ -37,9 +37,6 @@ import {
 } from "../../../shared/tutorialRegistry";
 import type { SpotlightTarget } from "@/components/SpotlightOverlay";
 import {
-  highlight,
-  pulse,
-  arrow,
   clearGuidance,
   waitForClick,
   waitForSubmit,
@@ -106,6 +103,7 @@ export interface KaiTutorialContextType {
   startTutorial: (module: TutorialModule) => void;
   nextStep: () => void;
   skipTutorial: () => void;
+  completeStudentTutorial: () => void;
   consumeKaiMessage: () => void;
   dismissGhostOffer: () => void;
   acceptGhostOffer: () => void;
@@ -120,7 +118,8 @@ const KaiTutorialContext = createContext<KaiTutorialContextType | undefined>(und
 // ─── Provider ─────────────────────────────────────────────────────────────────
 
 export function KaiTutorialProvider({ children }: { children: ReactNode }) {
-  const [location, navigate] = useLocation();
+  const { pathname: location } = useLocation();
+  const navigate = useNavigate();
 
   // Kai state engine (spec §2)
   const [kaiMode, setKaiMode] = useState<KaiMode>("idle");
@@ -142,6 +141,8 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
   const ghostOfferedRef = useRef<Set<TutorialModule>>(new Set());
   const stepCleanupRef = useRef<(() => void)[]>([]);
   const isRunningRef = useRef(false);
+  const stepGenerationRef = useRef(0);
+  const tutorialActionsRef = useRef({ next: () => {}, skip: () => {} });
 
   // tRPC
   const tutorialStatus = trpc.tutorial.getStatus.useQuery(undefined, {
@@ -166,10 +167,21 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
   // ── Cleanup helper ───────────────────────────────────────────────────────────
 
   const cleanupStep = useCallback(() => {
+    stepGenerationRef.current += 1;
     stepCleanupRef.current.forEach((fn) => fn());
     stepCleanupRef.current = [];
     clearGuidance();
   }, []);
+
+  const scheduleStepTask = useCallback((fn: () => void, delay: number) => {
+    const generation = stepGenerationRef.current;
+    const timer = setTimeout(() => {
+      if (isRunningRef.current && stepGenerationRef.current === generation) fn();
+    }, delay);
+    stepCleanupRef.current.push(() => clearTimeout(timer));
+  }, []);
+
+  useEffect(() => () => { isRunningRef.current = false; cleanupStep(); }, [cleanupStep]);
 
   // ── Route detection (spec §1) ────────────────────────────────────────────────
 
@@ -178,6 +190,7 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
     if (mod !== activeModule) {
       if (isRunningRef.current) {
         cleanupStep();
+        isRunningRef.current = false;
         setIsRunning(false);
         setSpotlightTarget(null);
         setPendingKaiMessage(null);
@@ -191,7 +204,7 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
   // ── Auto-launch on first visit (spec §3) ──────────────────────────────────────────────────
 
   useEffect(() => {
-    if (!activeModule) return;
+    if (!activeModule || activeModule === "students") return; // Students guidance is opt-in via Kai or the non-blocking help offer.
     if (isRunningRef.current) return;
     if (completedModules[activeModule]) return;
 
@@ -215,7 +228,7 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
       }, 4000);
       return () => clearTimeout(fallback);
     }
-  }, [activeModule, tutorialStatus.isFetched, tutorialStatus.isError]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeModule, tutorialStatus.isFetched, tutorialStatus.isError, completedModules]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Ghost mode: 15s inactivity (spec §11) ────────────────────────────────────
 
@@ -254,6 +267,7 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
   const renderStep = useCallback(
     (tutorial: TutorialDefinition, stepIdx: number) => {
       cleanupStep();
+      if (!isRunningRef.current || detectModule(window.location.pathname) !== tutorial.module) return;
 
       const step = tutorial.steps[stepIdx];
       if (!step) return;
@@ -276,58 +290,40 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
         stepIndex: stepIdx,
         totalSteps: tutorial.steps.length,
         tooltipPosition: step.tooltipPosition ?? "bottom",
-        showNext: true,
+        showNext: tutorial.module !== "students" || (step.action !== "create_student" && step.action !== "submit_student"),
         showSkip: true,
-        onNext: () => nextStep(),
-        onSkip: () => skipTutorial(),
+        onNext: () => tutorialActionsRef.current.next(),
+        onSkip: () => tutorialActionsRef.current.skip(),
       });
 
       // Inject Kai message into chat
       setPendingKaiMessage(kaiMsg);
 
-      // DOM visual guidance
+      // The React spotlight owns the visual guidance; never add an independent full-screen dimmer.
       if (step.targetSelector) {
-        const cleanH = highlight(step.targetSelector);
-        const cleanP = pulse(step.targetSelector);
-        const cleanA = arrow(step.targetSelector, "above");
-        stepCleanupRef.current.push(cleanH, cleanP, cleanA);
-
-        // Auto-click if configured
         if (step.autoClick) {
-          setTimeout(() => {
+          scheduleStepTask(() => {
             const el = document.querySelector(step.targetSelector!) as HTMLElement | null;
             el?.click();
           }, 800);
         }
-
-        // waitForClick: auto-advance when user clicks the target (spec §6)
-        const cleanClick = waitForClick(step.targetSelector, () => {
-          if (isRunningRef.current) {
-            setTimeout(() => {
-              setPendingKaiMessage(randomFrom(KAI_RESPONSES.success));
-              setTimeout(() => nextStep(), 600);
-            }, 200);
-          }
-        });
-        stepCleanupRef.current.push(cleanClick);
+        // For student entry, advance only when Add Student opens the form, not when a field is focused.
+        if (tutorial.module !== "students" || step.action === "create_student") {
+          const cleanClick = waitForClick(step.targetSelector, () => {
+            scheduleStepTask(() => tutorialActionsRef.current.next(), 200);
+          });
+          stepCleanupRef.current.push(cleanClick);
+        }
       }
 
       // waitForSubmit: auto-advance when a form is submitted (spec §6)
-      if (step.action === "submit_student") {
-        const cleanSubmit = waitForSubmit("[data-tutorial-id='student-form']", () => {
-          if (isRunningRef.current) {
-            setPendingKaiMessage(randomFrom(KAI_RESPONSES.success));
-            setTimeout(() => completeTutorialFn(tutorial), 800);
-          }
-        });
-        stepCleanupRef.current.push(cleanSubmit);
-      }
+      // Student completion is acknowledged by the actual successful create mutation.
 
       if (step.action === "submit_lead") {
         const cleanSubmit = waitForSubmit("[data-tutorial-id='lead-form']", () => {
           if (isRunningRef.current) {
             setPendingKaiMessage(randomFrom(KAI_RESPONSES.success));
-            setTimeout(() => completeTutorialFn(tutorial), 800);
+            scheduleStepTask(() => completeTutorialFn(tutorial), 800);
           }
         });
         stepCleanupRef.current.push(cleanSubmit);
@@ -337,7 +333,7 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
         const cleanSubmit = waitForSubmit("[data-tutorial-id='class-form']", () => {
           if (isRunningRef.current) {
             setPendingKaiMessage(randomFrom(KAI_RESPONSES.success));
-            setTimeout(() => completeTutorialFn(tutorial), 800);
+            scheduleStepTask(() => completeTutorialFn(tutorial), 800);
           }
         });
         stepCleanupRef.current.push(cleanSubmit);
@@ -346,8 +342,8 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
       // Save progress
       saveProgress.mutate({ module: tutorial.module, stepId: step.id });
 
-      if (isLast) {
-        setTimeout(() => completeTutorialFn(tutorial), 2500);
+      if (isLast && tutorial.module !== "students") {
+        scheduleStepTask(() => completeTutorialFn(tutorial), 2500);
       }
     },
     [] // eslint-disable-line react-hooks/exhaustive-deps
@@ -358,6 +354,7 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
   const completeTutorialFn = useCallback(
     (tutorial: TutorialDefinition) => {
       cleanupStep();
+      isRunningRef.current = false;
       setIsRunning(false);
       setSpotlightTarget(null);
       setCurrentStepIndex(0);
@@ -388,6 +385,7 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
       const stepIdx = tutorial.steps.findIndex((s) => s.action === action);
       const targetIdx = stepIdx === -1 ? 0 : stepIdx;
 
+      cleanupStep();
       setActiveModule(module);
       setIsRunning(true);
       isRunningRef.current = true;
@@ -403,12 +401,12 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
       if (!currentPath.startsWith(tutorial.routePrefix)) {
         navigate(tutorial.routePrefix);
         // Wait for navigation + DOM to settle before rendering step
-        setTimeout(() => renderStep(tutorial, targetIdx), 1200);
+        scheduleStepTask(() => renderStep(tutorial, targetIdx), 1200);
       } else {
-        setTimeout(() => renderStep(tutorial, targetIdx), 600);
+        scheduleStepTask(() => renderStep(tutorial, targetIdx), 600);
       }
     },
-    [renderStep, navigate]
+    [renderStep, navigate, cleanupStep, scheduleStepTask]
   );
 
   // startTutorial (spec §3)
@@ -416,6 +414,7 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
     (module: TutorialModule) => {
       const tutorial = TUTORIAL_REGISTRY[module];
       if (!tutorial) return;
+      cleanupStep();
       setActiveModule(module);
       setIsRunning(true);
       isRunningRef.current = true;
@@ -426,13 +425,13 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
       setPendingKaiMessage(
         `${randomFrom(KAI_RESPONSES.start)} ${tutorial.introMessage}`
       );
-      setTimeout(() => renderStep(tutorial, 0), 700);
+      scheduleStepTask(() => renderStep(tutorial, 0), 700);
     },
-    [renderStep]
+    [renderStep, cleanupStep, scheduleStepTask]
   );
 
   const nextStep = useCallback(() => {
-    if (!activeModule) return;
+    if (!activeModule || !isRunningRef.current) return;
     const tutorial = TUTORIAL_REGISTRY[activeModule];
     if (!tutorial) return;
     const next = currentStepIndex + 1;
@@ -448,7 +447,22 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
   const skipTutorial = useCallback(() => {
     if (!activeModule) return;
     const tutorial = TUTORIAL_REGISTRY[activeModule];
-    if (tutorial) completeTutorialFn(tutorial);
+    if (!tutorial) return;
+    cleanupStep();
+    isRunningRef.current = false;
+    setIsRunning(false);
+    setSpotlightTarget(null);
+    setCurrentStepIndex(0);
+    setKaiMode("idle");
+    setCompletedModules(prev => ({ ...prev, [activeModule]: true }));
+    setPendingKaiMessage("No problem. You can ask Kai for guidance whenever you need it.");
+    markComplete.mutate({ module: activeModule });
+  }, [activeModule, cleanupStep, markComplete]);
+
+  tutorialActionsRef.current = { next: nextStep, skip: skipTutorial };
+
+  const completeStudentTutorial = useCallback(() => {
+    if (activeModule === "students" && isRunningRef.current) completeTutorialFn(TUTORIAL_REGISTRY.students);
   }, [activeModule, completeTutorialFn]);
 
   const consumeKaiMessage = useCallback(() => setPendingKaiMessage(null), []);
@@ -494,6 +508,7 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
         startTutorial,
         nextStep,
         skipTutorial,
+        completeStudentTutorial,
         consumeKaiMessage,
         dismissGhostOffer,
         acceptGhostOffer,
@@ -506,6 +521,10 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
       {children}
     </KaiTutorialContext.Provider>
   );
+}
+
+export function useOptionalKaiTutorial() {
+  return useContext(KaiTutorialContext);
 }
 
 export function useKaiTutorial() {

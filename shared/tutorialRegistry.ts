@@ -92,17 +92,9 @@ const studentsTutorial: TutorialDefinition = {
       tooltipPosition: "right",
     },
     {
-      id: "students_fill_belt",
-      label: "Belt Level",
-      kaiMessage:
-        "Pick their current belt. White belt if they're brand new — no shame in that.",
-      targetSelector: "[data-tutorial-id='student-belt-field']",
-      tooltipPosition: "right",
-    },
-    {
       id: "students_submit",
       label: "Save",
-      kaiMessage: "Hit Save. That's it. Student added.",
+      kaiMessage: "Select Add Student to save the record. I'll confirm when it's successfully added.",
       targetSelector: "[data-tutorial-id='student-save-btn']",
       tooltipPosition: "top",
       action: "submit_student",

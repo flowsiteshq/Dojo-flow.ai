@@ -1,5 +1,6 @@
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { trpc } from '@/lib/trpc'
+import { useOptionalKaiTutorial } from '@/contexts/KaiTutorialContext'
 import { cn } from '@/lib/utils'
 import ManagementLayout from '@/components/ManagementLayout';
 import { useState, useMemo, useEffect } from 'react'
@@ -94,6 +95,7 @@ type ViewMode = 'list' | 'map' | 'segments' | 'analytics'
 
 function StudentsElevatedContent() {
   const navigate = useNavigate()
+  const tutorial = useOptionalKaiTutorial()
   const [searchParams] = useSearchParams()
   const [viewMode, setViewMode] = useState<ViewMode>('list')
   const [searchQuery, setSearchQuery] = useState('')
@@ -129,7 +131,7 @@ function StudentsElevatedContent() {
   }, [searchParams])
 
   // Fetch students with filters
-  const { data: studentsData, isLoading: isLoadingStudents, error: studentsError } = trpc.students.getListWithFilters.useQuery({
+  const { data: studentsData, isLoading: isLoadingStudents, error: studentsError, refetch: refetchStudents } = trpc.students.getListWithFilters.useQuery({
     page: currentPage,
     limit: 20,
     search: searchQuery || undefined,
@@ -142,6 +144,8 @@ function StudentsElevatedContent() {
     onSuccess: () => {
       setShowDeleteConfirm(false)
       setStudentToDelete(null)
+      void refetchStudents()
+      void refetchAnalytics()
     },
     onError: (error: any) => {
       console.error('Failed to delete student:', error)
@@ -151,6 +155,9 @@ function StudentsElevatedContent() {
   const createStudentMutation = trpc.students.create.useMutation({
     onSuccess: () => {
       setShowAddStudentModal(false)
+      tutorial?.completeStudentTutorial()
+      void refetchStudents()
+      void refetchAnalytics()
       setNewStudentForm({
         firstName: '',
         lastName: '',
@@ -167,7 +174,7 @@ function StudentsElevatedContent() {
   })
 
   // Fetch analytics
-  const { data: analyticsData, isLoading: isLoadingAnalytics, error: analyticsError } = trpc.students.getAnalytics.useQuery(undefined)
+  const { data: analyticsData, isLoading: isLoadingAnalytics, error: analyticsError, refetch: refetchAnalytics } = trpc.students.getAnalytics.useQuery(undefined)
   
   useEffect(() => {
     if (studentsError) console.error('Students error:', studentsError)
@@ -228,12 +235,12 @@ function StudentsElevatedContent() {
             </div>
 
             {/* Dojo Status Strip - Visual hierarchy hero */}
-            <DojoStatusStrip
+            {analyticsError ? <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/40 p-4 text-sm text-foreground">Unable to load student statistics.<Button size="sm" variant="outline" onClick={() => void refetchAnalytics()}>Retry</Button></div> : isLoadingAnalytics ? <div className="py-6 text-sm text-muted-foreground">Loading student statistics…</div> : <DojoStatusStrip
               totalStudents={analyticsData?.total || 0}
               activeStudents={analyticsData?.active || 0}
               atRiskStudents={analyticsData?.atRisk || 0}
               retentionRate={analyticsData?.total ? Math.round((analyticsData.active / analyticsData.total) * 100) : 0}
-            />
+            />}
           </div>
         </div>
       </div>
@@ -264,6 +271,7 @@ function StudentsElevatedContent() {
 
             <Button 
               className="gap-2 w-full md:w-auto bg-red-600 hover:bg-red-700 text-white font-semibold shadow-lg shadow-red-600/50 hover:shadow-red-600/70 transition-all duration-300"
+              data-tutorial-id="add-student-btn"
               onClick={() => setShowAddStudentModal(true)}
             >
               <UserPlus className="w-4 h-4" />
@@ -314,6 +322,12 @@ function StudentsElevatedContent() {
             {isLoadingStudents ? (
               <div className="flex items-center justify-center h-64">
                 <p className="text-muted-foreground">Loading students...</p>
+              </div>
+            ) : studentsError ? (
+              <div role="alert" className="flex flex-col items-center justify-center h-64 gap-3">
+                <AlertCircle className="w-10 h-10 text-amber-500" />
+                <p className="text-foreground">Unable to load students. This does not mean your roster is empty.</p>
+                <Button variant="outline" onClick={() => void refetchStudents()}>Retry loading students</Button>
               </div>
             ) : students.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-64 space-y-3">
@@ -436,7 +450,7 @@ function StudentsElevatedContent() {
             <DialogDescription>Fill in the student information below.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-4" data-tutorial-id="student-name-field">
               <div className="space-y-2">
                 <label className="text-sm font-medium">First Name</label>
                 <Input value={newStudentForm.firstName} onChange={(e) => setNewStudentForm({...newStudentForm, firstName: e.target.value})} />
@@ -446,7 +460,7 @@ function StudentsElevatedContent() {
                 <Input value={newStudentForm.lastName} onChange={(e) => setNewStudentForm({...newStudentForm, lastName: e.target.value})} />
               </div>
             </div>
-            <div className="space-y-2">
+            <div data-tutorial-id="student-contact-field" className="space-y-4"><div className="space-y-2">
               <label className="text-sm font-medium">Email</label>
               <Input type="email" value={newStudentForm.email} onChange={(e) => setNewStudentForm({...newStudentForm, email: e.target.value})} />
             </div>
@@ -454,14 +468,14 @@ function StudentsElevatedContent() {
               <label className="text-sm font-medium">Phone</label>
               <Input value={newStudentForm.phone} onChange={(e) => setNewStudentForm({...newStudentForm, phone: e.target.value})} />
             </div>
-            <div className="space-y-2">
+            </div><div className="space-y-2">
               <label className="text-sm font-medium">Date of Birth</label>
               <Input type="date" value={newStudentForm.dateOfBirth} onChange={(e) => setNewStudentForm({...newStudentForm, dateOfBirth: e.target.value})} />
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowAddStudentModal(false)}>Cancel</Button>
-            <Button onClick={() => createStudentMutation.mutate(newStudentForm as any)}>Add Student</Button>
+            <Button data-tutorial-id="student-save-btn" disabled={createStudentMutation.isPending} onClick={() => createStudentMutation.mutate(newStudentForm as any)}>{createStudentMutation.isPending ? "Saving…" : "Add Student"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
