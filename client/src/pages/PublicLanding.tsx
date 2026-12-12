@@ -7,7 +7,6 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { FloatingVideoIcon } from "@/components/FloatingVideoIcon";
 import { KaiOnboardingFlow } from "@/components/KaiOnboardingFlow";
 import { FloatingKaiButton } from "@/components/FloatingKaiButton";
 
@@ -411,22 +410,17 @@ export default function PublicLanding() {
               <div className="md:col-span-2">
                 <img src="/logo-dark.png" alt="DojoFlow" className="h-7 w-auto mb-4" />
                 <p className="text-sm font-light mb-6" style={{ color: "rgba(30,41,59,0.57)", lineHeight: 1.75 }}>The AI-powered operating system for martial arts schools, gymnastics studios, dance academies, fitness centers, and more.</p>
-                <div className="flex gap-3">
-                  {["Twitter", "Instagram", "LinkedIn"].map(s => (
-                    <a key={s} href="#" className="text-xs px-3 py-1.5 rounded-full" style={{ background: "rgba(30,41,59,0.06)", color: "rgba(30,41,59,0.57)" }}>{s}</a>
-                  ))}
-                </div>
               </div>
               {[
-                { title: "Product", links: ["Features", "Pricing", "Integrations", "Changelog"] },
-                { title: "Industries", links: ["Martial Arts", "Gymnastics", "Dance", "Fitness", "Yoga & Pilates", "Boxing & MMA"] },
-                { title: "Company", links: ["About", "Blog", "Careers", "Privacy", "Terms"] },
+                { title: "Product", links: [{ label: "Features", href: "#features" }, { label: "Pricing", href: "#pricing" }, { label: "Get in touch", href: "#contact" }] },
+                { title: "Industries", links: INDUSTRIES.map((industry, index) => ({ label: industry.name, href: "#industries", index })) },
+                { title: "Company", links: [{ label: "Privacy", href: "/privacy" }, { label: "Terms", href: "/terms" }, { label: "Sign in", href: "/owner" }] },
               ].map(col => (
                 <div key={col.title}>
-                  <div className="text-xs font-bold tracking-widest uppercase mb-4" style={{ color: "rgba(30,41,59,0.57)" }}>{col.title}</div>
+                  <div className="text-xs font-bold tracking-widest uppercase mb-4" style={{ color: "#596575" }}>{col.title}</div>
                   <ul className="space-y-2.5">
                     {col.links.map(link => (
-                      <li key={link}><a href="#" className="text-sm" style={{ color: "rgba(30,41,59,0.57)" }}>{link}</a></li>
+                      <li key={link.label}><a href={link.href} onClick={() => { if ("index" in link && typeof link.index === "number") setActiveIndustry(link.index); }} className="text-sm" style={{ color: "#596575" }}>{link.label}</a></li>
                     ))}
                   </ul>
                 </div>
@@ -442,7 +436,6 @@ export default function PublicLanding() {
       </div>
 
       <FloatingKaiButton onClick={() => setShowKaiOnboarding(true)} />
-      <FloatingVideoIcon videoSrc="/dojo-promo.mp4" posterSrc="/hero-martial-arts.jpg" heroRef={heroRef as React.RefObject<HTMLElement>} />
       {showKaiOnboarding && <KaiOnboardingFlow onClose={() => setShowKaiOnboarding(false)} />}
     </MainLayout>
   );
