@@ -4,6 +4,7 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { useAuth } from '@/hooks/useAuth';
 import { useFocusMode } from '@/contexts/FocusModeContext';
 import { useEnvironment } from '@/contexts/EnvironmentContext';
+import { SamuraiStorm } from '@/components/SamuraiStorm';
 import { useKaiBar } from '@/contexts/KaiBarContext';
 import { trpc } from '@/lib/trpc';
 import { Button } from '@/components/ui/button';
@@ -203,7 +204,7 @@ export default function KaiCommand() {
   // Use global Focus Mode context
   const { isFocusMode, isFullscreen, toggleFocusMode, toggleFullscreen, enterFullscreen } = useFocusMode();
   // Use global Environment context
-  const { currentEnvironment, isTransitioning, isPresentationMode, presentationProgress, togglePresentationMode } = useEnvironment();
+  const { currentEnvironment, setDefaultEnvironment, isTransitioning, isPresentationMode, presentationProgress, togglePresentationMode } = useEnvironment();
   
   // Get auth first (before using user in other hooks)
   const { user } = useAuth();
@@ -381,6 +382,18 @@ export default function KaiCommand() {
   const { theme } = useTheme();
   const isDark = theme === 'dark' || theme === 'cinematic';
   const isCinematic = theme === 'cinematic';
+  const stormSelectedThisMount = useRef(false);
+  // Introduce the new Cinema scene once on this device. Later user selections remain respected.
+  useEffect(() => {
+    if (!isCinematic || stormSelectedThisMount.current) return;
+    stormSelectedThisMount.current = true;
+    const marker = 'dojoflow-samurai-storm-introduced-v1';
+    try {
+      if (localStorage.getItem(marker)) return;
+      localStorage.setItem(marker, '1');
+    } catch { /* The scene can still be previewed without storage. */ }
+    setDefaultEnvironment('samurai-storm');
+  }, [isCinematic, setDefaultEnvironment]);
 
   // Get user initials for avatar fallback
   const getUserInitials = () => {
@@ -3151,6 +3164,7 @@ export default function KaiCommand() {
                 inset: 0
               }}
             >
+              {currentEnvironment.id === 'samurai-storm' ? <div className="absolute inset-0 pointer-events-none" style={{ opacity: isTransitioning ? 0 : 1, transition: 'opacity .4s ease-out' }}><SamuraiStorm /></div> : <>
               {/* Background Image Layer with Parallax */}
               <div 
                 className="absolute inset-0 will-change-transform pointer-events-none"
@@ -3178,6 +3192,7 @@ export default function KaiCommand() {
                   transition: 'background 0.4s ease-out'
                 }}
               />
+              </>}
             </div>
           )}
           {/* CONTENT LAYER - Top Banner - Hidden in Focus Mode for full-screen experience */}

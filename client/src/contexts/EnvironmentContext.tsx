@@ -8,6 +8,7 @@ export type EnvironmentType =
   | 'luxury-dojo-lounge'
   | 'zen-bamboo-garden'
   | 'samurai-red-dojo'
+  | 'samurai-storm'
   | 'ultra-modern-white'
   | 'futuristic-neon'
   // ── Martial Arts (3) ──────────────────────────────────────────────────────
@@ -139,6 +140,20 @@ export const environments: Environment[] = [
     textColor: '#E0F7FA',
     previewGradient: 'linear-gradient(135deg, #0f0f2a 0%, #00CED1 30%, #FF00FF 70%, #0a0a1a 100%)',
     industryTags: ['fitness', 'mma', 'other'],
+  },
+
+  {
+    id: 'samurai-storm',
+    name: 'Samurai Storm',
+    description: 'Rain on antique armor, soft lightning, midnight atmosphere',
+    gradient: 'linear-gradient(135deg, #070d16 0%, #142130 65%, #080e18 100%)',
+    backgroundImage: '/environments/samurai-storm.webp',
+    overlayColor: 'rgba(3, 7, 13, 0.35)',
+    accentColor: '#98B7D0',
+    textColor: '#F0F6FC',
+    previewGradient: 'linear-gradient(135deg, #070d16 0%, #365063 50%, #080e18 100%)',
+    industryTags: ['martial_arts', 'mma', 'other'],
+    isNew: true,
   },
 
   // ── Martial Arts (3) ────────────────────────────────────────────────────────
