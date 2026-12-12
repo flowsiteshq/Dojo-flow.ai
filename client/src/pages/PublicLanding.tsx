@@ -1,5 +1,6 @@
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import MainLayout from "@/components/MainLayout";
+import "./PublicLandingPremium.css";
 import {
   ArrowRight, Sparkles, Users, Calendar, CreditCard,
   MessageSquare, BarChart3, Star, Shield, Clock, Check, Brain, Award
@@ -9,18 +10,6 @@ import { toast } from "sonner";
 import { FloatingVideoIcon } from "@/components/FloatingVideoIcon";
 import { KaiOnboardingFlow } from "@/components/KaiOnboardingFlow";
 import { FloatingKaiButton } from "@/components/FloatingKaiButton";
-
-const MOSAIC_TILES = [
-  { src: "/industry-martial-arts.jpg", label: "Martial Arts" },
-  { src: "/industry-gymnastics.jpg", label: "Gymnastics" },
-  { src: "/industry-dance.jpg", label: "Dance", wide: true },
-  { src: "/industry-karate.jpg", label: "Karate" },
-  { src: "/industry-yoga.jpg", label: "Yoga & Pilates" },
-  { src: "/industry-fitness.jpg", label: "Fitness & HIIT", wide: true },
-  { src: "/industry-boxing.jpg", label: "Boxing & MMA" },
-  { src: "/industry-dance2.jpg", label: "Performing Arts" },
-  { src: "/martial-arts-class.jpg", label: "Group Classes" },
-];
 
 const INDUSTRIES = [
   {
@@ -97,21 +86,12 @@ const PRICING = [
 ];
 
 export default function PublicLanding() {
-  const navigate = useNavigate();
   const heroRef = useRef<HTMLDivElement>(null);
-  const [scrollY, setScrollY] = useState(0);
   const [showKaiOnboarding, setShowKaiOnboarding] = useState(false);
   const [activeIndustry, setActiveIndustry] = useState(0);
   const [activeTestimonial, setActiveTestimonial] = useState(0);
-  const [hoveredTile, setHoveredTile] = useState<number | null>(null);
   const [contactForm, setContactForm] = useState({ name: "", email: "", school: "", industry: "", message: "" });
   const [contactLoading, setContactLoading] = useState(false);
-
-  useEffect(() => {
-    const handleScroll = () => setScrollY(window.scrollY);
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
-  }, []);
 
   useEffect(() => {
     const observer = new IntersectionObserver(
@@ -141,88 +121,51 @@ export default function PublicLanding() {
     setContactLoading(false);
   };
 
-  const navOpaque = scrollY > 60;
-
   return (
-    <MainLayout transparentHeader hideFooter>
-      <style>{`
-        .df-landing { background: #050505; color: #fff; font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
-        .scroll-reveal { opacity: 0; transform: translateY(32px); transition: opacity 0.8s cubic-bezier(0.16,1,0.3,1), transform 0.8s cubic-bezier(0.16,1,0.3,1); }
-        .scroll-reveal.revealed { opacity: 1; transform: translateY(0); }
-        .sr-d1 { transition-delay: 0.1s; } .sr-d2 { transition-delay: 0.2s; } .sr-d3 { transition-delay: 0.3s; } .sr-d4 { transition-delay: 0.4s; }
-        .mosaic-tile { overflow: hidden; transition: filter 0.4s ease; }
-        .pill { display:inline-flex;align-items:center;gap:8px;padding:13px 26px;border-radius:999px;font-size:15px;font-weight:600;letter-spacing:-0.01em;transition:all 0.25s cubic-bezier(0.16,1,0.3,1);cursor:pointer;border:none;text-decoration:none; }
-        .pill-white { background:#fff;color:#050505; } .pill-white:hover { background:#e8e8e8;transform:translateY(-1px);box-shadow:0 8px 32px rgba(255,255,255,0.15); }
-        .pill-ghost { background:transparent;color:#fff;border:1px solid rgba(255,255,255,0.22); } .pill-ghost:hover { background:rgba(255,255,255,0.07);border-color:rgba(255,255,255,0.45); }
-        .pill-red { background:#e11d48;color:#fff; } .pill-red:hover { background:#be123c;transform:translateY(-1px);box-shadow:0 8px 32px rgba(225,29,72,0.35); }
-        .ind-tab { transition:all 0.2s;border-bottom:2px solid transparent;padding:12px 20px;font-size:14px;font-weight:500;white-space:nowrap;cursor:pointer;background:none;border-top:none;border-left:none;border-right:none;color:rgba(255,255,255,0.4); }
-        .ind-tab.active { border-bottom-color:#e11d48;color:#fff; } .ind-tab:not(.active):hover { color:rgba(255,255,255,0.75); }
-        .feat-card { background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);border-radius:16px;padding:32px;transition:all 0.3s cubic-bezier(0.16,1,0.3,1); }
-        .feat-card:hover { background:rgba(255,255,255,0.06);border-color:rgba(255,255,255,0.14);transform:translateY(-4px); }
-        .price-card { background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:20px;padding:36px;transition:border-color 0.3s; }
-        .price-card:hover { border-color:rgba(255,255,255,0.18); }
-        .price-card.featured { background:rgba(225,29,72,0.07);border-color:rgba(225,29,72,0.4); }
-        @keyframes marquee { from{transform:translateX(0)} to{transform:translateX(-50%)} }
-        .marquee-track { animation:marquee 30s linear infinite;display:flex;width:max-content; }
-        .marquee-track:hover { animation-play-state:paused; }
-        @keyframes scrollBounce { 0%,100%{transform:translateY(0)} 50%{transform:translateY(8px)} }
-        .scroll-bounce { animation:scrollBounce 2s ease-in-out infinite; }
-        @keyframes kaiPulse { 0%,100%{box-shadow:0 0 0 0 rgba(225,29,72,0.4)} 50%{box-shadow:0 0 0 12px rgba(225,29,72,0)} }
-        .kai-pulse { animation:kaiPulse 2.5s ease-in-out infinite; }
-        .hero-wordmark { font-size:clamp(4rem,12vw,11rem);font-weight:900;letter-spacing:-0.05em;line-height:0.9; }
-        .stat-num { font-size:clamp(2.5rem,5vw,4rem);font-weight:800;letter-spacing:-0.04em;line-height:1; }
-        .section-label { font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#e11d48;display:block; }
-        .section-title { font-weight:800;letter-spacing:-0.04em;line-height:1.05;font-size:clamp(2rem,5vw,3.5rem); }
-      `}</style>
-
+    <MainLayout lightHeader hideFooter>
       <div className="df-landing min-h-screen">
 
-        {/* ── HERO ── */}
-        <section ref={heroRef} className="relative flex flex-col items-center justify-center overflow-hidden" style={{ background: "#050505", height: "100vh", minHeight: "100vh" }}>
-          {/* Mosaic grid */}
-          <div className="absolute inset-0" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gridTemplateRows: "repeat(3, 1fr)", gap: "2px" }}>
-            {MOSAIC_TILES.map((tile, i) => (
-              <div key={i} className="mosaic-tile relative" style={{ gridColumn: tile.wide ? "span 2" : "span 1", filter: `brightness(${hoveredTile === i ? 0.65 : 0.32})` }} onMouseEnter={() => setHoveredTile(i)} onMouseLeave={() => setHoveredTile(null)}>
-                <img src={tile.src} alt={tile.label} className="w-full h-full object-cover" loading="lazy" />
-                {hoveredTile === i && (
-                  <div className="absolute inset-0 flex items-end p-3">
-                    <span className="text-xs font-semibold px-2 py-1 rounded-full" style={{ background: "rgba(0,0,0,0.65)", color: "rgba(255,255,255,0.9)", backdropFilter: "blur(8px)" }}>{tile.label}</span>
-                  </div>
-                )}
+        {/* ── PREMIUM HERO ── */}
+        <section ref={heroRef} className="df-premium-hero">
+          <div className="df-hero-inner">
+            <div className="df-hero-copy">
+              <div className="df-eyebrow"><span className="df-kai-dot"><Sparkles size={14}/></span> Meet Kai, your AI studio assistant</div>
+              <h1>More time to teach.<br/><span>More room to grow.</span></h1>
+              <p className="df-hero-subtitle">The intelligent operating system for martial arts schools, fitness facilities, and studios. Manage your people, payments, classes, and business in one place.</p>
+              <div className="df-hero-actions">
+                <button onClick={() => setShowKaiOnboarding(true)} className="pill pill-red">Start Free 14-Day Trial <ArrowRight size={17}/></button>
+                <a href="#industries" className="pill pill-ghost">Explore industries <ArrowRight size={15}/></a>
               </div>
-            ))}
-          </div>
-          {/* Vignette */}
-          <div className="absolute inset-0" style={{ background: "radial-gradient(ellipse 70% 70% at 50% 50%, rgba(5,5,5,0.9) 0%, rgba(5,5,5,0.5) 60%, rgba(5,5,5,0.78) 100%)" }} />
-
-          {/* Content */}
-          <div className="relative z-10 text-center px-6 max-w-5xl mx-auto">
-            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-bold mb-8 tracking-widest uppercase" style={{ background: "rgba(225,29,72,0.15)", border: "1px solid rgba(225,29,72,0.35)", color: "#fb7185" }}>
-              <Sparkles size={11} /> Powered by Kai AI
+              <div className="df-hero-details"><span><Check size={15}/> No credit card required</span><span><Check size={15}/> Cancel anytime</span></div>
+              <div className="df-hero-caption">Built for the businesses that build people.</div>
             </div>
-            <h1 className="hero-wordmark text-white mb-6">DojoFlow</h1>
-            <p className="text-xl md:text-2xl font-light mb-3 max-w-2xl mx-auto" style={{ color: "rgba(255,255,255,0.72)", letterSpacing: "-0.01em" }}>The operating system for every studio, gym, and school.</p>
-            <p className="text-sm md:text-base font-light mb-12" style={{ color: "rgba(255,255,255,0.36)" }}>Martial Arts · Gymnastics · Dance · Fitness · Yoga · Boxing</p>
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-              <button onClick={() => setShowKaiOnboarding(true)} className="pill pill-white">Start Free 14-Day Trial <ArrowRight size={16} /></button>
-              <a href="#industries" className="pill pill-ghost">See All Industries</a>
+            <div className="df-hero-visual" aria-label="DojoFlow studio management concept">
+              <div className="df-visual-primary"><img src="/industry-martial-arts.jpg" alt="Martial arts training in a dojo" fetchPriority="high"/><div className="df-photo-tag"><span/> MARTIAL ARTS</div></div>
+              <div className="df-visual-secondary"><img src="/industry-gymnastics.jpg" alt="Gymnastics athlete training" loading="eager"/></div>
+              <div className="df-visual-tertiary"><img src="/industry-fitness.jpg" alt="Fitness studio members training" loading="eager"/></div>
+              <div className="df-preview">
+                <div className="df-preview-top"><img src="/logo-dark.png" alt="DojoFlow"/><span className="df-preview-status"><i/> Example dashboard</span></div>
+                <div className="df-preview-content">
+                  <div className="df-preview-title">Your studio at a glance <span>Today</span></div>
+                  <div className="df-preview-metrics">
+                    <div><Users size={15}/><small>Students</small><strong>248</strong></div>
+                    <div><Calendar size={15}/><small>Classes</small><strong>12</strong></div>
+                    <div><CreditCard size={15}/><small>Revenue</small><strong>$18.4k</strong></div>
+                  </div>
+                  <div className="df-preview-bottom"><div className="df-preview-ai"><Brain size={18}/></div><div><b>Kai is ready to help</b><small>Ask about your schedule, attendance or billing.</small></div><ArrowRight size={15}/></div>
+                </div>
+              </div>
+              <div className="df-visual-note"><span className="df-kai-dot"><Sparkles size={14}/></span><div><strong>One connected platform</strong><small>Designed for real studio owners</small></div></div>
             </div>
-            <p className="mt-8 text-xs" style={{ color: "rgba(255,255,255,0.26)" }}>No credit card required · Cancel anytime · Full platform access from day one</p>
-          </div>
-
-          {/* Scroll indicator */}
-          <div className="absolute bottom-10 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 scroll-bounce">
-            <span className="text-xs font-semibold tracking-widest uppercase" style={{ color: "rgba(255,255,255,0.26)" }}>Scroll</span>
-            <div className="w-px h-8" style={{ background: "linear-gradient(to bottom, rgba(255,255,255,0.26), transparent)" }} />
           </div>
         </section>
 
         {/* ── MARQUEE ── */}
-        <section className="py-5 overflow-hidden" style={{ borderTop: "1px solid rgba(255,255,255,0.06)", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+        <section className="py-5 overflow-hidden" style={{ borderTop: "1px solid rgba(30,41,59,0.06)", borderBottom: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="overflow-hidden">
             <div className="marquee-track">
               {[...Array(2)].flatMap(() => ["10,000+ Students Managed", "98% Retention Rate", "40% Revenue Growth", "6 Industries Served", "24/7 Kai AI Support", "14-Day Free Trial", "No Contracts", "White-Glove Onboarding"]).map((item, i) => (
-                <span key={i} className="flex items-center gap-6 px-8 text-sm font-medium whitespace-nowrap" style={{ color: "rgba(255,255,255,0.32)" }}>
+                <span key={i} className="flex items-center gap-6 px-8 text-sm font-medium whitespace-nowrap" style={{ color: "rgba(30,41,59,0.57)" }}>
                   {item} <span className="w-1 h-1 rounded-full inline-block" style={{ background: "rgba(225,29,72,0.6)", flexShrink: 0 }} />
                 </span>
               ))}
@@ -231,49 +174,49 @@ export default function PublicLanding() {
         </section>
 
         {/* ── BRAND STATEMENT ── */}
-        <section className="py-32 px-6">
+        <section className="df-section px-6">
           <div className="max-w-4xl mx-auto text-center scroll-reveal">
-            <h2 className="section-title font-bold mb-6">Every studio is different.<br /><span style={{ color: "rgba(255,255,255,0.3)" }}>The chaos is the same.</span></h2>
-            <p className="text-lg font-light max-w-2xl mx-auto" style={{ color: "rgba(255,255,255,0.5)", lineHeight: 1.75 }}>Whether you teach karate, ballet, gymnastics, or HIIT — you're spending too much time on billing, scheduling, and parent emails. DojoFlow eliminates that overhead entirely, so you can focus on what you actually love.</p>
+            <h2 className="section-title font-bold mb-6">Every studio is different.<br /><span style={{ color: "rgba(30,41,59,0.57)" }}>The chaos is the same.</span></h2>
+            <p className="text-lg font-light max-w-2xl mx-auto" style={{ color: "rgba(30,41,59,0.57)", lineHeight: 1.75 }}>Whether you teach karate, ballet, gymnastics, or HIIT — you're spending too much time on billing, scheduling, and parent emails. DojoFlow eliminates that overhead entirely, so you can focus on what you actually love.</p>
           </div>
         </section>
 
         {/* ── STATS ── */}
-        <section className="py-20 px-6" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        <section className="df-stats px-6" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="max-w-5xl mx-auto grid grid-cols-2 md:grid-cols-4 gap-12">
             {[{ n: "10,000+", l: "Students managed" }, { n: "98%", l: "Average retention rate" }, { n: "40%", l: "Average revenue increase" }, { n: "6+", l: "Industries supported" }].map((s, i) => (
               <div key={i} className={`text-center scroll-reveal sr-d${i + 1}`}>
-                <div className="stat-num text-white mb-2">{s.n}</div>
-                <div className="text-sm font-medium" style={{ color: "rgba(255,255,255,0.38)" }}>{s.l}</div>
+                <div className="stat-num text-slate-900 mb-2">{s.n}</div>
+                <div className="text-sm font-medium" style={{ color: "rgba(30,41,59,0.57)" }}>{s.l}</div>
               </div>
             ))}
           </div>
         </section>
 
         {/* ── INDUSTRIES ── */}
-        <section id="industries" className="py-32 px-6" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        <section id="industries" className="df-section px-6" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="max-w-7xl mx-auto">
-            <div className="mb-16 scroll-reveal">
+            <div className="mb-10 scroll-reveal">
               <span className="section-label mb-4">Industries</span>
               <h2 className="section-title">Built for your world.</h2>
             </div>
-            <div className="flex gap-0 mb-12 overflow-x-auto pb-1 scroll-reveal sr-d1" style={{ borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
+            <div className="flex gap-0 mb-12 overflow-x-auto pb-1 scroll-reveal sr-d1" style={{ borderBottom: "1px solid rgba(30,41,59,0.08)" }}>
               {INDUSTRIES.map((ind, i) => (
                 <button key={ind.id} onClick={() => setActiveIndustry(i)} className={`ind-tab ${activeIndustry === i ? "active" : ""}`}>{ind.icon} {ind.name}</button>
               ))}
             </div>
             <div className="grid md:grid-cols-2 gap-10 items-center scroll-reveal sr-d2">
               <div className="relative rounded-2xl overflow-hidden" style={{ aspectRatio: "4/3" }}>
-                <img src={INDUSTRIES[activeIndustry].image} alt={INDUSTRIES[activeIndustry].name} className="w-full h-full object-cover transition-all duration-700" style={{ filter: "brightness(0.72)" }} />
+                <img src={INDUSTRIES[activeIndustry].image} alt={INDUSTRIES[activeIndustry].name} className="w-full h-full object-cover transition-all duration-700" style={{ filter: "none" }} />
                 <div className="absolute inset-0" style={{ background: `linear-gradient(135deg, ${INDUSTRIES[activeIndustry].accent}22 0%, transparent 60%)` }} />
                 <div className="absolute bottom-6 left-6 text-5xl">{INDUSTRIES[activeIndustry].icon}</div>
               </div>
               <div>
                 <h3 className="text-3xl font-bold mb-4" style={{ letterSpacing: "-0.03em", lineHeight: 1.2 }}>{INDUSTRIES[activeIndustry].headline}</h3>
-                <p className="text-base font-light mb-8" style={{ color: "rgba(255,255,255,0.52)", lineHeight: 1.75 }}>{INDUSTRIES[activeIndustry].description}</p>
+                <p className="text-base font-light mb-8" style={{ color: "rgba(30,41,59,0.57)", lineHeight: 1.75 }}>{INDUSTRIES[activeIndustry].description}</p>
                 <ul className="space-y-3 mb-8">
                   {INDUSTRIES[activeIndustry].features.map((f, fi) => (
-                    <li key={fi} className="flex items-center gap-3 text-sm font-medium" style={{ color: "rgba(255,255,255,0.8)" }}>
+                    <li key={fi} className="flex items-center gap-3 text-sm font-medium" style={{ color: "rgba(30,41,59,0.8)" }}>
                       <Check size={15} style={{ color: INDUSTRIES[activeIndustry].accent, flexShrink: 0 }} />{f}
                     </li>
                   ))}
@@ -285,11 +228,11 @@ export default function PublicLanding() {
         </section>
 
         {/* ── FEATURES ── */}
-        <section id="features" className="py-32 px-6" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        <section id="features" className="df-section px-6" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="max-w-7xl mx-auto">
             <div className="mb-16 scroll-reveal">
               <span className="section-label mb-4">Features</span>
-              <h2 className="section-title max-w-xl">Everything you need.<br /><span style={{ color: "rgba(255,255,255,0.3)" }}>Nothing you don't.</span></h2>
+              <h2 className="section-title max-w-xl">Everything you need.<br /><span style={{ color: "rgba(30,41,59,0.57)" }}>Nothing you don't.</span></h2>
             </div>
             <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
               {FEATURES.map((feat, i) => {
@@ -300,7 +243,7 @@ export default function PublicLanding() {
                       <Icon size={20} style={{ color: feat.accent }} />
                     </div>
                     <h3 className="text-base font-semibold mb-2" style={{ letterSpacing: "-0.02em" }}>{feat.title}</h3>
-                    <p className="text-sm font-light leading-relaxed" style={{ color: "rgba(255,255,255,0.48)" }}>{feat.description}</p>
+                    <p className="text-sm font-light leading-relaxed" style={{ color: "rgba(30,41,59,0.57)" }}>{feat.description}</p>
                   </div>
                 );
               })}
@@ -309,21 +252,21 @@ export default function PublicLanding() {
         </section>
 
         {/* ── KAI SPOTLIGHT ── */}
-        <section className="py-32 px-6 relative overflow-hidden" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        <section className="df-section px-6 relative overflow-hidden" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(ellipse 60% 60% at 50% 50%, rgba(225,29,72,0.06) 0%, transparent 70%)" }} />
           <div className="max-w-4xl mx-auto text-center relative z-10">
             <div className="scroll-reveal">
               <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl mb-8 kai-pulse" style={{ background: "rgba(225,29,72,0.15)", border: "1px solid rgba(225,29,72,0.3)" }}>
                 <Brain size={28} style={{ color: "#e11d48" }} />
               </div>
-              <h2 className="section-title mb-6">Meet Kai.<br /><span style={{ color: "rgba(255,255,255,0.35)" }}>Your AI studio manager.</span></h2>
-              <p className="text-lg font-light mb-12 max-w-2xl mx-auto" style={{ color: "rgba(255,255,255,0.48)", lineHeight: 1.75 }}>Kai is always on. It answers parent questions at 2am, sends automated reminders, identifies students at risk of churning, and surfaces revenue opportunities — all without you being involved.</p>
+              <h2 className="section-title mb-6">Meet Kai.<br /><span style={{ color: "rgba(30,41,59,0.57)" }}>Your AI studio manager.</span></h2>
+              <p className="text-lg font-light mb-12 max-w-2xl mx-auto" style={{ color: "rgba(30,41,59,0.57)", lineHeight: 1.75 }}>Kai is always on. It answers parent questions at 2am, sends automated reminders, identifies students at risk of churning, and surfaces revenue opportunities — all without you being involved.</p>
             </div>
-            <div className="rounded-2xl p-6 text-left max-w-lg mx-auto scroll-reveal sr-d1" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}>
-              <div className="flex items-center gap-3 mb-5 pb-4" style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+            <div className="rounded-2xl p-6 text-left max-w-lg mx-auto scroll-reveal sr-d1" style={{ background: "rgba(30,41,59,0.055)", border: "1px solid rgba(30,41,59,0.08)" }}>
+              <div className="flex items-center gap-3 mb-5 pb-4" style={{ borderBottom: "1px solid rgba(30,41,59,0.06)" }}>
                 <div className="w-8 h-8 rounded-full flex items-center justify-center kai-pulse" style={{ background: "rgba(225,29,72,0.2)", border: "1px solid rgba(225,29,72,0.4)" }}><Brain size={14} style={{ color: "#e11d48" }} /></div>
-                <div><div className="text-sm font-semibold">Kai AI</div><div className="text-xs" style={{ color: "rgba(255,255,255,0.38)" }}>Always available</div></div>
-                <div className="ml-auto flex items-center gap-1.5"><div className="w-2 h-2 rounded-full" style={{ background: "#34d399" }} /><span className="text-xs" style={{ color: "rgba(255,255,255,0.38)" }}>Online</span></div>
+                <div><div className="text-sm font-semibold">Kai AI</div><div className="text-xs" style={{ color: "rgba(30,41,59,0.57)" }}>Always available</div></div>
+                <div className="ml-auto flex items-center gap-1.5"><div className="w-2 h-2 rounded-full" style={{ background: "#34d399" }} /><span className="text-xs" style={{ color: "rgba(30,41,59,0.57)" }}>Online</span></div>
               </div>
               {[
                 { from: "parent", text: "Hi, what time is the Thursday 6pm class?" },
@@ -332,7 +275,7 @@ export default function PublicLanding() {
                 { from: "kai", text: "Done! Jake is now enrolled in Saturday 10am Karate. You'll receive a confirmation email shortly. Anything else I can help with?" },
               ].map((msg, i) => (
                 <div key={i} className={`flex ${msg.from === "parent" ? "justify-end" : "justify-start"} mb-3`}>
-                  <div className="max-w-xs text-sm px-4 py-2.5 rounded-2xl" style={{ background: msg.from === "parent" ? "rgba(255,255,255,0.1)" : "rgba(225,29,72,0.15)", border: msg.from === "kai" ? "1px solid rgba(225,29,72,0.2)" : "none", color: "rgba(255,255,255,0.85)", lineHeight: 1.55 }}>{msg.text}</div>
+                  <div className="max-w-xs text-sm px-4 py-2.5 rounded-2xl" style={{ background: msg.from === "parent" ? "rgba(30,41,59,0.1)" : "rgba(225,29,72,0.15)", border: msg.from === "kai" ? "1px solid rgba(225,29,72,0.2)" : "none", color: "rgba(30,41,59,0.85)", lineHeight: 1.55 }}>{msg.text}</div>
                 </div>
               ))}
             </div>
@@ -340,58 +283,58 @@ export default function PublicLanding() {
         </section>
 
         {/* ── TESTIMONIALS ── */}
-        <section className="py-32 px-6" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        <section className="df-section px-6" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="max-w-7xl mx-auto">
             <div className="mb-16 scroll-reveal">
               <span className="section-label mb-4">Testimonials</span>
-              <h2 className="section-title">Trusted by studios<br /><span style={{ color: "rgba(255,255,255,0.3)" }}>across every discipline.</span></h2>
+              <h2 className="section-title">Trusted by studios<br /><span style={{ color: "rgba(30,41,59,0.57)" }}>across every discipline.</span></h2>
             </div>
-            <div className="rounded-2xl p-10 mb-6 scroll-reveal sr-d1" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}>
+            <div className="rounded-2xl p-10 mb-6 scroll-reveal sr-d1" style={{ background: "rgba(30,41,59,0.055)", border: "1px solid rgba(30,41,59,0.08)" }}>
               <div className="flex items-start gap-4 mb-6">
                 <div className="w-12 h-12 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0" style={{ background: "rgba(225,29,72,0.2)", color: "#fb7185" }}>{TESTIMONIALS[activeTestimonial].avatar}</div>
                 <div>
                   <div className="font-semibold text-sm">{TESTIMONIALS[activeTestimonial].name}</div>
-                  <div className="text-xs mt-0.5" style={{ color: "rgba(255,255,255,0.42)" }}>{TESTIMONIALS[activeTestimonial].title}</div>
+                  <div className="text-xs mt-0.5" style={{ color: "rgba(30,41,59,0.57)" }}>{TESTIMONIALS[activeTestimonial].title}</div>
                   <div className="flex gap-0.5 mt-1.5">{Array.from({ length: 5 }).map((_, si) => <Star key={si} size={12} fill="#e11d48" style={{ color: "#e11d48" }} />)}</div>
                 </div>
-                <div className="ml-auto px-3 py-1 rounded-full text-xs font-medium" style={{ background: "rgba(255,255,255,0.06)", color: "rgba(255,255,255,0.45)" }}>{TESTIMONIALS[activeTestimonial].industry}</div>
+                <div className="ml-auto px-3 py-1 rounded-full text-xs font-medium" style={{ background: "rgba(30,41,59,0.06)", color: "rgba(30,41,59,0.57)" }}>{TESTIMONIALS[activeTestimonial].industry}</div>
               </div>
-              <p className="text-lg font-light leading-relaxed" style={{ color: "rgba(255,255,255,0.8)", letterSpacing: "-0.01em" }}>"{TESTIMONIALS[activeTestimonial].quote}"</p>
+              <p className="text-lg font-light leading-relaxed" style={{ color: "rgba(30,41,59,0.8)", letterSpacing: "-0.01em" }}>"{TESTIMONIALS[activeTestimonial].quote}"</p>
             </div>
             <div className="flex items-center gap-3">
               {TESTIMONIALS.map((_, ti) => (
-                <button key={ti} onClick={() => setActiveTestimonial(ti)} className="rounded-full transition-all duration-300" style={{ width: ti === activeTestimonial ? "24px" : "8px", height: "8px", background: ti === activeTestimonial ? "#e11d48" : "rgba(255,255,255,0.2)" }} />
+                <button key={ti} onClick={() => setActiveTestimonial(ti)} className="rounded-full transition-all duration-300" style={{ width: ti === activeTestimonial ? "24px" : "8px", height: "8px", background: ti === activeTestimonial ? "#e11d48" : "rgba(30,41,59,0.57)" }} />
               ))}
             </div>
           </div>
         </section>
 
         {/* ── PRICING ── */}
-        <section id="pricing" className="py-32 px-6" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        <section id="pricing" className="df-section px-6" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="max-w-7xl mx-auto">
-            <div className="mb-16 text-center scroll-reveal">
+            <div className="mb-10 text-center scroll-reveal">
               <span className="section-label mb-4">Pricing</span>
               <h2 className="section-title mb-4">Simple, transparent pricing.</h2>
-              <p className="text-base font-light" style={{ color: "rgba(255,255,255,0.42)" }}>Start free for 14 days. No credit card required.</p>
+              <p className="text-base font-light" style={{ color: "rgba(30,41,59,0.57)" }}>Start free for 14 days. No credit card required.</p>
             </div>
             <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
               {PRICING.map((plan, i) => (
                 <div key={i} className={`price-card ${plan.highlight ? "featured" : ""} scroll-reveal sr-d${i + 1} relative`}>
                   {plan.badge && (
-                    <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap" style={{ background: plan.highlight ? "#e11d48" : "rgba(255,255,255,0.1)", color: "#fff" }}>{plan.badge}</div>
+                    <div className="absolute -top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap" style={{ background: plan.highlight ? "#e11d48" : "#ede7e1", color: plan.highlight ? "#fff" : "#172033" }}>{plan.badge}</div>
                   )}
                   <div className="mb-6">
                     <div className="text-sm font-semibold mb-1">{plan.name}</div>
                     <div className="flex items-end gap-1 mb-2">
                       <span className="text-4xl font-black" style={{ letterSpacing: "-0.04em" }}>{plan.price}</span>
-                      <span className="text-sm pb-1.5" style={{ color: "rgba(255,255,255,0.38)" }}>{plan.period}</span>
+                      <span className="text-sm pb-1.5" style={{ color: "rgba(30,41,59,0.57)" }}>{plan.period}</span>
                     </div>
-                    <p className="text-xs" style={{ color: "rgba(255,255,255,0.38)" }}>{plan.description}</p>
+                    <p className="text-xs" style={{ color: "rgba(30,41,59,0.57)" }}>{plan.description}</p>
                   </div>
                   <ul className="space-y-2.5 mb-8">
                     {plan.features.map((f, fi) => (
-                      <li key={fi} className="flex items-start gap-2.5 text-xs" style={{ color: "rgba(255,255,255,0.68)" }}>
-                        <Check size={13} className="mt-0.5 flex-shrink-0" style={{ color: plan.highlight ? "#fb7185" : "rgba(255,255,255,0.38)" }} />{f}
+                      <li key={fi} className="flex items-start gap-2.5 text-xs" style={{ color: "rgba(30,41,59,0.68)" }}>
+                        <Check size={13} className="mt-0.5 flex-shrink-0" style={{ color: plan.highlight ? "#fb7185" : "rgba(30,41,59,0.57)" }} />{f}
                       </li>
                     ))}
                   </ul>
@@ -403,43 +346,43 @@ export default function PublicLanding() {
         </section>
 
         {/* ── CONTACT ── */}
-        <section id="contact" className="py-32 px-6" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        <section id="contact" className="df-section px-6" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="max-w-5xl mx-auto grid md:grid-cols-2 gap-16 items-start">
             <div className="scroll-reveal">
               <span className="section-label mb-4">Get in Touch</span>
               <h2 className="font-bold mb-6" style={{ fontSize: "clamp(1.8rem,4vw,3rem)", letterSpacing: "-0.04em", lineHeight: 1.1 }}>Ready to transform your studio?</h2>
-              <p className="text-base font-light mb-10" style={{ color: "rgba(255,255,255,0.48)", lineHeight: 1.75 }}>Our team will personally walk you through the platform, answer every question, and make sure DojoFlow is the right fit for your business.</p>
+              <p className="text-base font-light mb-10" style={{ color: "rgba(30,41,59,0.57)", lineHeight: 1.75 }}>Our team will personally walk you through the platform, answer every question, and make sure DojoFlow is the right fit for your business.</p>
               <div className="space-y-4">
                 {[{ icon: Clock, label: "Response within 24 hours", sub: "We reply to every inquiry personally" }, { icon: Shield, label: "Enterprise-grade security", sub: "SOC 2 compliant, data encrypted at rest" }, { icon: Users, label: "White-glove onboarding", sub: "We migrate your data and train your team" }].map((item, i) => {
                   const Icon = item.icon;
                   return (
                     <div key={i} className="flex items-start gap-4">
                       <div className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0" style={{ background: "rgba(225,29,72,0.12)", border: "1px solid rgba(225,29,72,0.2)" }}><Icon size={16} style={{ color: "#e11d48" }} /></div>
-                      <div><div className="text-sm font-semibold">{item.label}</div><div className="text-xs mt-0.5" style={{ color: "rgba(255,255,255,0.38)" }}>{item.sub}</div></div>
+                      <div><div className="text-sm font-semibold">{item.label}</div><div className="text-xs mt-0.5" style={{ color: "rgba(30,41,59,0.57)" }}>{item.sub}</div></div>
                     </div>
                   );
                 })}
               </div>
             </div>
-            <div className="rounded-2xl p-8 scroll-reveal sr-d1" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)" }}>
+            <div className="rounded-2xl p-8 scroll-reveal sr-d1" style={{ background: "rgba(30,41,59,0.055)", border: "1px solid rgba(30,41,59,0.08)" }}>
               <form onSubmit={handleContactSubmit} className="space-y-4">
                 {[{ key: "name", label: "Your Name", placeholder: "Master John Smith", type: "text" }, { key: "email", label: "Email Address", placeholder: "john@yourstudio.com", type: "email" }, { key: "school", label: "Studio / School Name", placeholder: "Dragon Martial Arts Academy", type: "text" }].map(field => (
                   <div key={field.key}>
-                    <label className="block text-xs font-semibold mb-1.5" style={{ color: "rgba(255,255,255,0.55)" }}>{field.label}</label>
-                    <input type={field.type} placeholder={field.placeholder} value={contactForm[field.key as keyof typeof contactForm]} onChange={e => setContactForm(p => ({ ...p, [field.key]: e.target.value }))} required className="w-full px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#fff", outline: "none" }} />
+                    <label className="block text-xs font-semibold mb-1.5" style={{ color: "rgba(30,41,59,0.57)" }}>{field.label}</label>
+                    <input type={field.type} placeholder={field.placeholder} value={contactForm[field.key as keyof typeof contactForm]} onChange={e => setContactForm(p => ({ ...p, [field.key]: e.target.value }))} required className="w-full px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(30,41,59,0.055)", border: "1px solid rgba(30,41,59,0.1)", color: "#172033", outline: "none" }} />
                   </div>
                 ))}
                 <div>
-                  <label className="block text-xs font-semibold mb-1.5" style={{ color: "rgba(255,255,255,0.55)" }}>Industry</label>
-                  <select value={contactForm.industry} onChange={e => setContactForm(p => ({ ...p, industry: e.target.value }))} className="w-full px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#fff", outline: "none" }}>
-                    <option value="" style={{ background: "#111" }}>Select your industry</option>
-                    {INDUSTRIES.map(ind => <option key={ind.id} value={ind.id} style={{ background: "#111" }}>{ind.icon} {ind.name}</option>)}
-                    <option value="other" style={{ background: "#111" }}>Other</option>
+                  <label className="block text-xs font-semibold mb-1.5" style={{ color: "rgba(30,41,59,0.57)" }}>Industry</label>
+                  <select value={contactForm.industry} onChange={e => setContactForm(p => ({ ...p, industry: e.target.value }))} className="w-full px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(30,41,59,0.055)", border: "1px solid rgba(30,41,59,0.1)", color: "#172033", outline: "none" }}>
+                    <option value="" style={{ background: "#fff" }}>Select your industry</option>
+                    {INDUSTRIES.map(ind => <option key={ind.id} value={ind.id} style={{ background: "#fff" }}>{ind.icon} {ind.name}</option>)}
+                    <option value="other" style={{ background: "#fff" }}>Other</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold mb-1.5" style={{ color: "rgba(255,255,255,0.55)" }}>Message</label>
-                  <textarea placeholder="Tell us about your studio..." value={contactForm.message} onChange={e => setContactForm(p => ({ ...p, message: e.target.value }))} rows={4} className="w-full px-4 py-3 rounded-xl text-sm resize-none" style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)", color: "#fff", outline: "none" }} />
+                  <label className="block text-xs font-semibold mb-1.5" style={{ color: "rgba(30,41,59,0.57)" }}>Message</label>
+                  <textarea placeholder="Tell us about your studio..." value={contactForm.message} onChange={e => setContactForm(p => ({ ...p, message: e.target.value }))} rows={4} className="w-full px-4 py-3 rounded-xl text-sm resize-none" style={{ background: "rgba(30,41,59,0.055)", border: "1px solid rgba(30,41,59,0.1)", color: "#172033", outline: "none" }} />
                 </div>
                 <button type="submit" disabled={contactLoading} className="w-full pill pill-red justify-center">{contactLoading ? "Sending..." : "Send Message"}{!contactLoading && <ArrowRight size={16} />}</button>
               </form>
@@ -448,29 +391,29 @@ export default function PublicLanding() {
         </section>
 
         {/* ── FINAL CTA ── */}
-        <section className="py-40 px-6 relative overflow-hidden" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        <section className="df-section df-final-section px-6 relative overflow-hidden" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(ellipse 50% 80% at 50% 50%, rgba(225,29,72,0.07) 0%, transparent 70%)" }} />
           <div className="max-w-3xl mx-auto text-center relative z-10 scroll-reveal">
-            <h2 className="font-bold mb-6" style={{ fontSize: "clamp(2.5rem,7vw,5rem)", letterSpacing: "-0.05em", lineHeight: 0.95 }}>Your studio.<br /><span style={{ color: "rgba(255,255,255,0.28)" }}>Fully automated.</span></h2>
-            <p className="text-lg font-light mb-12" style={{ color: "rgba(255,255,255,0.38)" }}>Join thousands of studio owners who've reclaimed their time with DojoFlow.</p>
+            <h2 className="font-bold mb-6" style={{ fontSize: "clamp(2.5rem,7vw,5rem)", letterSpacing: "-0.05em", lineHeight: 0.95 }}>Your studio.<br /><span style={{ color: "rgba(30,41,59,0.57)" }}>Fully automated.</span></h2>
+            <p className="text-lg font-light mb-12" style={{ color: "rgba(30,41,59,0.57)" }}>Join thousands of studio owners who've reclaimed their time with DojoFlow.</p>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
               <button onClick={() => setShowKaiOnboarding(true)} className="pill pill-white" style={{ padding: "16px 32px", fontSize: "16px" }}>Start Free 14-Day Trial <ArrowRight size={18} /></button>
               <a href="#contact" className="pill pill-ghost" style={{ padding: "16px 32px", fontSize: "16px" }}>Talk to Sales</a>
             </div>
-            <p className="mt-6 text-xs" style={{ color: "rgba(255,255,255,0.22)" }}>No credit card · No contracts · Full access from day one</p>
+            <p className="mt-6 text-xs" style={{ color: "rgba(30,41,59,0.57)" }}>No credit card · No contracts · Full access from day one</p>
           </div>
         </section>
 
         {/* ── FOOTER ── */}
-        <footer className="py-16 px-6" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
+        <footer className="py-16 px-6" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
           <div className="max-w-7xl mx-auto">
             <div className="grid md:grid-cols-5 gap-10 mb-12">
               <div className="md:col-span-2">
-                <img src="/Lightdojoflow.png" alt="DojoFlow" className="h-7 w-auto mb-4" />
-                <p className="text-sm font-light mb-6" style={{ color: "rgba(255,255,255,0.38)", lineHeight: 1.75 }}>The AI-powered operating system for martial arts schools, gymnastics studios, dance academies, fitness centers, and more.</p>
+                <img src="/logo-dark.png" alt="DojoFlow" className="h-7 w-auto mb-4" />
+                <p className="text-sm font-light mb-6" style={{ color: "rgba(30,41,59,0.57)", lineHeight: 1.75 }}>The AI-powered operating system for martial arts schools, gymnastics studios, dance academies, fitness centers, and more.</p>
                 <div className="flex gap-3">
                   {["Twitter", "Instagram", "LinkedIn"].map(s => (
-                    <a key={s} href="#" className="text-xs px-3 py-1.5 rounded-full" style={{ background: "rgba(255,255,255,0.06)", color: "rgba(255,255,255,0.45)" }}>{s}</a>
+                    <a key={s} href="#" className="text-xs px-3 py-1.5 rounded-full" style={{ background: "rgba(30,41,59,0.06)", color: "rgba(30,41,59,0.57)" }}>{s}</a>
                   ))}
                 </div>
               </div>
@@ -480,18 +423,18 @@ export default function PublicLanding() {
                 { title: "Company", links: ["About", "Blog", "Careers", "Privacy", "Terms"] },
               ].map(col => (
                 <div key={col.title}>
-                  <div className="text-xs font-bold tracking-widest uppercase mb-4" style={{ color: "rgba(255,255,255,0.28)" }}>{col.title}</div>
+                  <div className="text-xs font-bold tracking-widest uppercase mb-4" style={{ color: "rgba(30,41,59,0.57)" }}>{col.title}</div>
                   <ul className="space-y-2.5">
                     {col.links.map(link => (
-                      <li key={link}><a href="#" className="text-sm" style={{ color: "rgba(255,255,255,0.42)" }}>{link}</a></li>
+                      <li key={link}><a href="#" className="text-sm" style={{ color: "rgba(30,41,59,0.57)" }}>{link}</a></li>
                     ))}
                   </ul>
                 </div>
               ))}
             </div>
-            <div className="flex flex-col md:flex-row items-center justify-between gap-4 pt-8" style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}>
-              <p className="text-xs" style={{ color: "rgba(255,255,255,0.22)" }}>© {new Date().getFullYear()} DojoFlow. All rights reserved.</p>
-              <p className="text-xs" style={{ color: "rgba(255,255,255,0.22)" }}>dojo-flow.ai</p>
+            <div className="flex flex-col md:flex-row items-center justify-between gap-4 pt-8" style={{ borderTop: "1px solid rgba(30,41,59,0.06)" }}>
+              <p className="text-xs" style={{ color: "rgba(30,41,59,0.57)" }}>© {new Date().getFullYear()} DojoFlow. All rights reserved.</p>
+              <p className="text-xs" style={{ color: "rgba(30,41,59,0.57)" }}>dojo-flow.ai</p>
             </div>
           </div>
         </footer>

@@ -10,12 +10,14 @@ interface MainLayoutProps {
   children: ReactNode;
   hideFooter?: boolean;
   transparentHeader?: boolean;
+  lightHeader?: boolean;
 }
 
 export default function MainLayout({ 
   children, 
   hideFooter = false,
-  transparentHeader = false 
+  transparentHeader = false,
+  lightHeader = false
 }: MainLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
@@ -80,12 +82,14 @@ export default function MainLayout({
   const isActive = (href: string) => location.pathname === href;
 
   return (
-    <div className="min-h-screen bg-background overflow-x-hidden">
+    <div className={`min-h-screen bg-background overflow-x-hidden ${lightHeader ? "df-light-layout" : ""}`}>
       {/* Navigation */}
       <nav 
         style={{ top: `${cookieBarHeight}px`, transition: 'top 600ms ease' }}
         className={`fixed left-0 right-0 z-50 transition-all duration-300 ${
-          isScrolled || !transparentHeader
+          lightHeader
+            ? 'df-light-nav backdrop-blur-xl h-20'
+            : isScrolled || !transparentHeader
             ? 'bg-black/90 backdrop-blur-xl border-b border-white/10 h-16' 
             : 'bg-transparent h-20'
         }`}
@@ -99,7 +103,7 @@ export default function MainLayout({
             >
               <BrandLogo 
                 size={isScrolled || !transparentHeader ? 'sm' : 'md'} 
-                forceVariant="light" 
+                forceVariant={lightHeader ? "dark" : "light"}
               />
             </Link>
             
@@ -156,7 +160,7 @@ export default function MainLayout({
 
       {/* Mobile Menu Overlay */}
       <div
-        className={`fixed inset-0 z-[100] bg-black/95 backdrop-blur-xl transition-all duration-300 md:hidden ${
+        className={`fixed inset-0 z-[100] ${lightHeader ? "df-light-mobile" : "bg-black/95"} backdrop-blur-xl transition-all duration-300 md:hidden ${
           mobileMenuOpen 
             ? 'opacity-100 pointer-events-auto' 
             : 'opacity-0 pointer-events-none'
@@ -165,7 +169,7 @@ export default function MainLayout({
         <div className="flex flex-col h-full">
           {/* Mobile Menu Header */}
           <div className="flex items-center justify-between px-6 h-20 border-b border-white/10">
-            <BrandLogo size="sm" forceVariant="light" />
+            <BrandLogo size="sm" forceVariant={lightHeader ? "dark" : "light"} />
             <button
               onClick={() => setMobileMenuOpen(false)}
               className="text-white p-2 hover:bg-white/10 rounded-lg transition-colors duration-200"
