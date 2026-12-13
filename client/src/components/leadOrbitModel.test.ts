@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildOrbit, getOrbitStatus, clampZoom, engagementProfile, satelliteTypes, focusCamera, orbitFit, positionNode, nodeClock, ORBIT_TIME_SCALE } from "./leadOrbitModel";
+import { buildOrbit, getOrbitStatus, clampZoom, engagementProfile, satelliteTypes, focusCamera, orbitFit, positionNode, nodeClock, ORBIT_TIME_SCALE, focusedParticleGeometry, MAX_ORBIT_ZOOM } from "./leadOrbitModel";
 describe("Lead Orbit",()=>{
  it("maps real CRM stages to captured, engaged and cold",()=>{
   expect(getOrbitStatus("enrolled")).toBe("captured");
@@ -50,9 +50,20 @@ describe("Lead Orbit",()=>{
   expect(nodeClock(7,51,null,clocks)).toBe(11);
   expect(ORBIT_TIME_SCALE).toBeLessThan(.5);
  });
+ it("allows deep zoom and enlarges focused particles and their satellite orbits",()=>{
+  expect(clampZoom(8*1.25)).toBe(10);
+  expect(clampZoom(100)).toBe(64);
+  const close=focusedParticleGeometry(8,1190,720);
+  const deep=focusedParticleGeometry(64,1190,720);
+  expect(deep.radius).toBeGreaterThan(close.radius*2);
+  expect(deep.moonRadius).toBeGreaterThan(close.moonRadius*2);
+  expect(deep.orbitRadius).toBeGreaterThan(close.orbitRadius*3);
+  const mobile=focusedParticleGeometry(64,375,480);
+  expect(mobile.orbitRadius+mobile.ringGap+mobile.moonRadius).toBeLessThan(375/2);
+ });
  it("renders an empty state without invented leads and bounds camera zoom",()=>{
   expect(buildOrbit([]).nodes).toHaveLength(0);
-  expect(clampZoom(100)).toBe(8);
+  expect(clampZoom(100)).toBe(MAX_ORBIT_ZOOM);
   expect(clampZoom(.01)).toBe(.65);
  });
 });

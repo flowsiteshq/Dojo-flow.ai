@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Crosshair, Minus, Plus, Pause, Play, Orbit, ArrowUpRight, Users, Move, Phone, MessageSquare, Mail, Calendar, FileText, CheckSquare, ArrowRight, Lock, X } from "lucide-react";
-import { buildOrbit, clampZoom, focusCamera, nodeClock, ORBIT_TIME_SCALE, leadName, ORBIT_COLORS, ENGAGEMENT_TYPES, ENGAGEMENT_META, stageName, type OrbitLead, type OrbitStatus, type OrbitNode, type FocusClock } from "./leadOrbitModel";
+import { buildOrbit, clampZoom, focusCamera, nodeClock, positionNode, orbitFit, MAX_ORBIT_ZOOM, MIN_ORBIT_ZOOM, ORBIT_TIME_SCALE, leadName, ORBIT_COLORS, ENGAGEMENT_TYPES, ENGAGEMENT_META, stageName, type OrbitLead, type OrbitStatus, type OrbitNode, type FocusClock } from "./leadOrbitModel";
 import { drawOrbit, type Camera, type Hit, type OrbitAssets } from "./leadOrbitScene";
 import "./LeadOrbitPremium.css";
 
@@ -41,8 +41,11 @@ export default function LeadOrbit({leads,onLeadClick,onAddLead,activityUnavailab
    const c=camera.current,old=c.zoom,next=clampZoom(old*factor);
    const inset=latest.current.showRoster&&el.clientWidth>=1024?250:0;
    const originX=(el.clientWidth-inset)/2;
-   const p=anchor||{x:originX,y:el.clientHeight/2};
    const centerX=originX+c.panX,centerY=el.clientHeight/2+c.panY;
+   const locked=focus.current;
+   const selected=locked?latest.current.model.nodes.find(n=>n.lead.id===locked.id):null;
+   // Once locked, scroll, pinch, and +/- enlarge around the selected lead, not the cursor.
+   const p=selected&&locked?positionNode(selected,locked.seconds,centerX,centerY,orbitFit(el.clientWidth,el.clientHeight,latest.current.model.extent,inset)*old):(anchor||{x:originX,y:el.clientHeight/2});
    c.panX=p.x+(centerX-p.x)*(next/old)-originX;
    c.panY=p.y+(centerY-p.y)*(next/old)-el.clientHeight/2;
    c.zoom=next;setZoom(next);
@@ -158,9 +161,9 @@ export default function LeadOrbit({leads,onLeadClick,onAddLead,activityUnavailab
     </div>
    </div>
    <div className="df-orbit-controls df-orbit-glass" role="group" aria-label="Orbit controls">
-     <button type="button" onClick={()=>changeZoom(.8)} aria-label="Zoom out"><Minus size={17}/></button>
+     <button type="button" onClick={()=>changeZoom(.8)} disabled={zoom<=MIN_ORBIT_ZOOM} aria-label="Zoom out"><Minus size={17}/></button>
      <button type="button" onClick={reset} title="Reset view"><Crosshair size={16}/> {Math.round(zoom*100)}%</button>
-     <button type="button" onClick={()=>changeZoom(1.25)} aria-label="Zoom in"><Plus size={17}/></button>
+     <button type="button" onClick={()=>changeZoom(1.25)} disabled={zoom>=MAX_ORBIT_ZOOM} aria-label="Zoom in" title={zoom>=MAX_ORBIT_ZOOM?"Maximum zoom":"Zoom in"}><Plus size={17}/></button>
      <button type="button" onClick={()=>setPaused(v=>!v)} aria-label={paused?"Play orbital motion":"Pause orbital motion"} aria-pressed={paused}>{paused?<Play size={16}/>:<Pause size={16}/>}</button>
      <button type="button" onClick={()=>setShowRoster(v=>!v)} title={showRoster?"Hide roster":"Show roster"} aria-label={showRoster?"Hide roster":"Show roster"} aria-pressed={showRoster}><Users size={17}/></button>
    </div>

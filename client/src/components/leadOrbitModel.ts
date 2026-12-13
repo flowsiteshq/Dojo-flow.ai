@@ -88,7 +88,9 @@ export function positionNode(node:OrbitNode,seconds:number,centerX:number,center
  const angle=node.angle+seconds*node.rate;
  return {x:centerX+Math.cos(angle)*node.radius*scale,y:centerY+Math.sin(angle)*node.radius*ORBIT_TILT*scale};
 }
-export function clampZoom(value:number) {return Math.max(.65,Math.min(8,value))}
+export const MAX_ORBIT_ZOOM=64;
+export const MIN_ORBIT_ZOOM=.65;
+export function clampZoom(value:number) {return Math.max(MIN_ORBIT_ZOOM,Math.min(MAX_ORBIT_ZOOM,value))}
 
 export const ORBIT_TIME_SCALE=.35;
 export function orbitFit(width:number,height:number,extent:number,rightInset=0){
@@ -102,4 +104,14 @@ export function focusCamera(node:OrbitNode,seconds:number,width:number,height:nu
 export type FocusClock={id:number;seconds:number};
 export function nodeClock(id:number,seconds:number,focus:FocusClock|null,offsets:ReadonlyMap<number,number>){
  return focus?.id===id?focus.seconds:seconds+(offsets.get(id)||0);
+}
+
+export function focusedParticleGeometry(zoom:number,viewWidth:number,viewHeight:number){
+ const detail=Math.max(1,zoom/3.5);
+ const radius=Math.min(42,5.5*Math.pow(detail,.73));
+ const moonRadius=Math.min(13,1.65*Math.pow(detail,.73));
+ const available=Math.max(25,Math.min(viewWidth,viewHeight)*.30);
+ const orbitRadius=Math.max(radius+8,Math.min(available,radius+13*detail));
+ const ringGap=Math.min(52,Math.max(7,7*detail),available*.35);
+ return {radius,moonRadius,orbitRadius,ringGap};
 }

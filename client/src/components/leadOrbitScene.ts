@@ -1,4 +1,4 @@
-import { buildOrbit, ORBIT_COLORS, ORBIT_TILT, ORB_RADIUS, positionNode, orbitFit, nodeClock, type FocusClock, satelliteTypes, ENGAGEMENT_META, type EngagementType, type OrbitNode, type OrbitStatus } from "./leadOrbitModel";
+import { buildOrbit, ORBIT_COLORS, ORBIT_TILT, ORB_RADIUS, positionNode, orbitFit, nodeClock, focusedParticleGeometry, type FocusClock, satelliteTypes, ENGAGEMENT_META, type EngagementType, type OrbitNode, type OrbitStatus } from "./leadOrbitModel";
 export type OrbitModel=ReturnType<typeof buildOrbit>;
 export type Camera={zoom:number;panX:number;panY:number};
 export type OrbitAssets={nebula?:CanvasImageSource;sun?:CanvasImageSource;rightInset?:number;showEngagements?:boolean;focus?:FocusClock|null;offsets?:ReadonlyMap<number,number>};
@@ -25,13 +25,15 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
   ctx.strokeStyle=color;ctx.lineWidth=1.25;ctx.setLineDash(dash);ctx.shadowColor=color;ctx.shadowBlur=7;
   ctx.beginPath();ctx.ellipse(cx,cy,r*scale,r*ORBIT_TILT*scale,0,0,Math.PI*2);ctx.stroke();ctx.setLineDash([]);ctx.shadowBlur=0;
  };
+ const radius=Math.max(36,ORB_RADIUS*scale);
+ const macroAlpha=assets.focus?Math.max(0,1-Math.max(0,camera.zoom-8)/12):1;
+ if(macroAlpha>0){ctx.save();ctx.globalAlpha=macroAlpha;
  // Captured inner orbits and the active engagement zone. The dashed boundary
  // marks the limit of orbit; cold leads are intentionally beyond it.
  for(const r of model.capturedRings)ring(r,"#3dffa16b");
  for(const r of model.engagedRings)ring(r,"#ffd66a9d");
  ring(model.boundary,"#66c7c740",[5,8]);
  // Central captured-lead sun: layered glow and shaded sphere.
- const radius=Math.max(36,ORB_RADIUS*scale);
  const halo=ctx.createRadialGradient(cx,cy,radius*.4,cx,cy,radius*2.55);
  halo.addColorStop(0,"#2ee88d89");halo.addColorStop(.42,"#22c57539");halo.addColorStop(1,"#22c57500");
  ctx.fillStyle=halo;ctx.beginPath();ctx.arc(cx,cy,radius*2.55,0,Math.PI*2);ctx.fill();
@@ -47,6 +49,7 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
  ctx.textAlign="center";ctx.textBaseline="middle";ctx.font=`800 ${Math.max(24,Math.min(88,radius*.67))}px system-ui`;
  ctx.fillStyle="#f2fff7";ctx.shadowColor="#00341c";ctx.shadowBlur=5;ctx.fillText(String(model.counts.captured),cx,cy+radius*.16);
  ctx.shadowBlur=0;ctx.font=`700 ${Math.max(9,Math.min(21,radius*.20))}px system-ui`;ctx.fillStyle="#ecfff3";ctx.shadowColor="#00341c";ctx.shadowBlur=5;ctx.fillText("CAPTURED",cx,cy-radius*.34);ctx.shadowBlur=0;
+ ctx.restore();}
  // Each record generates one main lead particle with smaller activity satellites. At high density, place as many
  // names as can fit; zooming, search, filtering or hovering reveals the rest.
  const visible=model.nodes.filter(n=>filter==="all"||n.status===filter);
@@ -55,40 +58,43 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
  for(const n of visible){
   const localTime=nodeClock(n.lead.id,seconds,assets.focus||null,offsets);
   const {x,y}=positionNode(n,localTime,cx,cy,scale);
-  if(x< -18||x>w+18||y< -18||y>h+18)continue;
   const locked=assets.focus?.id===n.lead.id;
-  const color=ORBIT_COLORS[n.status],r=locked?Math.min(7,4.2+camera.zoom*.38):n.lead.id===hoverId?4:Math.max(1.9,Math.min(4.2,2.7*Math.sqrt(camera.zoom)));
+  const geometry=locked?focusedParticleGeometry(camera.zoom,viewWidth,h):null;
+  const padding=geometry?geometry.orbitRadius+geometry.ringGap+geometry.moonRadius:18;
+  if(x< -padding||x>w+padding||y< -padding||y>h+padding)continue;
+  const color=ORBIT_COLORS[n.status],r=geometry?geometry.radius:n.lead.id===hoverId?4:Math.max(1.9,Math.min(4.2,2.7*Math.sqrt(camera.zoom)));
   const focused=n.lead.id===hoverId;
   const satellites:NonNullable<Hit["satellites"]>=[];
   if(assets.showEngagements!==false&&n.engagements.length){
    const types=satelliteTypes(n.engagements,focused||camera.zoom>=3?14:camera.zoom>=1.65?8:4);
    const rings=types.length>8?2:1;
-   const orbitRadius=r+Math.min(17,5.8+camera.zoom*1.9)+(locked?5:focused?2:0);
+   const orbitRadius=geometry?geometry.orbitRadius:r+Math.min(17,5.8+camera.zoom*1.9)+(focused?2:0);
    const tilt=.72,phase=n.lead.id*2.39996;
    for(let j=0;j<rings;j++){
-    const rr=orbitRadius+j*7;
-    ctx.strokeStyle=focused?"#d5edf57f":"#afcde32b";ctx.lineWidth=.55;ctx.beginPath();
+    const rr=orbitRadius+j*(geometry?geometry.ringGap:7);
+    ctx.strokeStyle=focused?"#d5edf57f":"#afcde32b";ctx.lineWidth=geometry?Math.min(1.4,.55+camera.zoom*.03):.55;ctx.beginPath();
     ctx.ellipse(x,y,rr,rr*tilt,phase*.5,0,Math.PI*2);ctx.stroke();
     const group=types.slice(j*8,j*8+8);
     for(let k=0;k<group.length;k++){
      const type=group[k],theta=phase+k*Math.PI*2/group.length+localTime*(j?-.8:1.05);
      const dx=Math.cos(theta)*rr,dy=Math.sin(theta)*rr*tilt,rotation=phase*.5;
      const sx=x+dx*Math.cos(rotation)-dy*Math.sin(rotation),sy=y+dx*Math.sin(rotation)+dy*Math.cos(rotation);
-     const sr=locked?Math.min(2.8,1.6+camera.zoom*.18):focused?1.7:Math.min(1.7,.72+camera.zoom*.22),signal=ENGAGEMENT_META[type].color;
-     ctx.fillStyle=signal;ctx.shadowColor=signal;ctx.shadowBlur=focused?6:3;
+     const sr=geometry?geometry.moonRadius:focused?1.7:Math.min(1.7,.72+camera.zoom*.22),signal=ENGAGEMENT_META[type].color;
+     ctx.fillStyle=signal;ctx.shadowColor=signal;ctx.shadowBlur=geometry?Math.min(20,4+sr):focused?6:3;
      ctx.beginPath();ctx.arc(sx,sy,sr,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
      ctx.fillStyle="#ffffffc9";ctx.beginPath();ctx.arc(sx,sy,Math.max(.28,sr*.29),0,Math.PI*2);ctx.fill();
      satellites.push({x:sx,y:sy,r:sr,type});
     }
    }
   }
-  ctx.shadowColor=color;ctx.shadowBlur=n.lead.id===hoverId?13:7;
-  ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
-  ctx.strokeStyle="#fff8";ctx.lineWidth=.65;ctx.stroke();ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(x,y,Math.max(.5,r*.23),0,Math.PI*2);ctx.fill();
+  ctx.shadowColor=color;ctx.shadowBlur=geometry?Math.min(32,8+r*.6):n.lead.id===hoverId?13:7;
+  if(geometry&&camera.zoom>=8){const globe=ctx.createRadialGradient(x-r*.28,y-r*.28,.1,x,y,r);globe.addColorStop(0,"#f4fffc");globe.addColorStop(.26,color);globe.addColorStop(.8,color+"aa");globe.addColorStop(1,"#081822");ctx.fillStyle=globe;}else ctx.fillStyle=color;
+  ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
+  ctx.strokeStyle="#fff8";ctx.lineWidth=geometry?Math.min(1.6,.65+r*.025):.65;ctx.stroke();if(!geometry||camera.zoom<8){ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(x,y,Math.max(.5,r*.23),0,Math.PI*2);ctx.fill();}
   if(n.lead.id===hoverId){ctx.strokeStyle=color;ctx.lineWidth=1;ctx.beginPath();ctx.arc(x,y,r+3,0,Math.PI*2);ctx.stroke();}
   hits.push({node:n,x,y,r,satellites});
  }
- const occupied:{x:number;y:number;w:number;h:number}[]=[{x:cx-radius-5,y:cy-radius-5,w:2*radius+10,h:2*radius+10}];
+ const occupied:{x:number;y:number;w:number;h:number}[]=macroAlpha>0?[{x:cx-radius-5,y:cy-radius-5,w:2*radius+10,h:2*radius+10}]:[];
  const hitOverlap=(a:{x:number;y:number;w:number;h:number},b:{x:number;y:number;w:number;h:number})=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
  const ordered=[...hits].sort((a,b)=>Number(b.node.lead.id===hoverId)-Number(a.node.lead.id===hoverId)||a.node.lead.id-b.node.lead.id);
  let labels=0;
@@ -110,5 +116,5 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
   ctx.fillStyle=hover?"#fff":"#edf7fb";ctx.fillText(name,box.x+6,box.y+box.h/2);
  }
  ctx.textAlign="left";ctx.textBaseline="alphabetic";
- return {hits,orb:{x:cx,y:cy,r:radius},labels};
+ return {hits,orb:{x:cx,y:cy,r:macroAlpha>0?radius:0},labels};
 }
