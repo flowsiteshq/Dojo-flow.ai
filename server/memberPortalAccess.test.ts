@@ -50,6 +50,8 @@ describe("member portal access policy", () => {
   it("treats an absent member cookie as a guest and does not look up records", async () => {
     const { api } = caller();
     expect(await api.me()).toBeNull();
+    await expect(api.bookingCatalog()).rejects.toMatchObject({code:"UNAUTHORIZED"});
+    await expect(api.changeBooking({classId:1,action:"book"})).rejects.toMatchObject({code:"UNAUTHORIZED"});
     await expect(api.getMessages({ studentId: student.id })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
     expect(getDb).not.toHaveBeenCalled();
   });
@@ -103,6 +105,7 @@ describe("staff roster integration", () => {
       enrolled ? [{ id: 57 }] : [],
       [{ count: 1 }],
       [{ count: enrolled ? 0 : 2 }],
+      [], // Member booking is disabled unless the school opts in.
     ];
     const writes: { table: unknown; values: unknown }[] = [];
     const tx = {

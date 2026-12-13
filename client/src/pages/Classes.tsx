@@ -353,7 +353,7 @@ function ClassRoster({ course, close }: { course: Course; close: () => void }) {
     [error, setError] = useState("");
   const roster = trpc.classes.getEnrolledStudents.useQuery({
     classId: course.id,
-  });
+  }, { refetchInterval: 30000 });
   const candidates = trpc.students.getListWithFilters.useQuery(
     {
       search: search.trim() || undefined,
@@ -367,7 +367,15 @@ function ClassRoster({ course, close }: { course: Course; close: () => void }) {
   );
   const add = trpc.studentAuth.enrollInClass.useMutation(),
     remove = trpc.studentAuth.unenrollFromClass.useMutation();
-  const queue = trpc.workspace.waitlist.useQuery({ classId: course.id });
+  const queue = trpc.workspace.waitlist.useQuery({ classId: course.id }, { refetchInterval: 30000 });
+  const booking = trpc.workspace.bookingSetting.useQuery({ classId: course.id });
+  const configure = trpc.workspace.setBooking.useMutation({
+    onSuccess: result => {
+      void booking.refetch();
+      toast.success(result.enabled ? "Member enrollment opened" : "Member enrollment closed");
+    },
+    onError: err => toast.error(err.message),
+  });
   const waiting = (queue.data ?? []).filter(
     entry => !roster.data?.some(student => student.id === entry.studentId)
   );
@@ -435,6 +443,21 @@ function ClassRoster({ course, close }: { course: Course; close: () => void }) {
             {roster.data?.length ?? "—"} / {course.capacity} enrolled
           </DialogDescription>
         </DialogHeader>
+        {booking.data && (booking.data.enabled || (course.recurringPattern && course.recurringPattern !== "one_time" && booking.data.canManage)) && (
+          <div className="rounded-xl border p-3 text-sm">
+            <label className="flex items-center gap-2 font-semibold">
+              <input type="checkbox" checked={booking.data.enabled}
+                disabled={!booking.data.canManage || configure.isPending || booking.isFetching}
+                onChange={e => {
+                  const enabled = e.target.checked;
+                  if (enabled && !window.confirm("Open the entire series to every active student in this school? No age, program, rank or payment checks apply. Waitlisted students will be enrolled automatically when space opens.")) return;
+                  configure.mutate({classId: course.id, enabled});
+                }} />
+              Member booking · entire series
+            </label>
+            <p className="mt-1 text-xs leading-relaxed">All active students can enroll for free. Members can cancel their place. Open seats go to the next active student on the waitlist.</p>
+          </div>
+        )}
         <div className="ac-segment">
           {["Class roster", "Enroll students"].map((s, i) => (
             <button

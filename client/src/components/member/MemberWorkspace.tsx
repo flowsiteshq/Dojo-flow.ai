@@ -138,7 +138,7 @@ function NextRank({ data }: { data: Dashboard }) {
     </div>
   );
 }
-function meetingLabel(c: ClassRow) {
+function meetingLabel(c: Pick<ClassRow, "dayOfWeek" | "recurringPattern" | "startDate" | "time" | "startTime">) {
   const days = schoolDays(c.dayOfWeek)
     .map(i => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][i])
     .join(", ");
@@ -736,6 +736,53 @@ function SettingsPage({ person, data }: { person: Person; data?: Dashboard }) {
     </div>
   );
 }
+function BookingPanel({ person }: { person: Person }) {
+  const utils = trpc.useUtils();
+  const query = trpc.studentAuth.bookingCatalog.useQuery(undefined, {
+    refetchInterval: 30000, retry: false, refetchOnMount: "always",
+  });
+  const booking = trpc.studentAuth.changeBooking.useMutation({
+    onSettled: async () => {
+      await Promise.all([query.refetch(), utils.studentAuth.getDashboardData.invalidate()]);
+    },
+  });
+  if (query.isError) return <Panel title="Class enrollment">
+    <button className="mp-alt" onClick={() => void query.refetch()}>Retry loading classes</button>
+  </Panel>;
+  if (!query.data?.length) return null;
+  return <Panel title="Class enrollment">
+    <p>Changes apply to the entire series, not a single visit. Tuition and membership stay the same.</p>
+    {booking.error && <p role="alert">{booking.error.message}</p>}
+    {booking.data && <p role="status">{booking.data}</p>}
+    <div className="mp-list">
+      {query.data.map(c => {
+        const label = c.booked ? "Cancel enrollment" : c.waiting ? "Leave waitlist" : c.available ? "Enroll" : "Join waitlist";
+        const active = person.status === "Active";
+        return <article className="mp-row" key={c.id}>
+          <div className="mp-grow">
+            <strong>{c.name}</strong>
+            <p>{meetingLabel(c)}{c.room ? " · " + c.room : ""}</p>
+            <p>{c.booked ? "Enrolled" : c.waiting ? "Waitlisted · automatic enrollment when a seat opens" :
+              !active ? "Active membership required" : c.available ? c.available + " seats open" : "Full"}</p>
+          </div>
+          {(active || c.booked || c.waiting) && <button
+            className={c.booked || c.waiting ? "mp-alt" : "mp-primary"}
+            disabled={booking.isPending || query.isFetching}
+            onClick={() => {
+              const classId = c.id;
+              const note = !c.booked && !c.waiting && !c.available ? " You will be enrolled automatically when your turn comes." : "";
+              if (!window.confirm(label + " · " + c.name + " (entire series)?" + note)) return;
+              if (c.booked) booking.mutate({ classId, action: "cancel", record: c.booked });
+              else if (c.waiting) booking.mutate({ classId, action: "leave", record: c.waiting });
+              else if (c.available) booking.mutate({ classId, action: "book" });
+              else booking.mutate({ classId, action: "wait" });
+            }}>{label}</button>}
+        </article>;
+      })}
+    </div>
+  </Panel>;
+}
+
 function Workspace({ page, person }: { page: Destination; person: Person }) {
   const { theme, setTheme } = useTheme(),
     navigate = useNavigate(),
@@ -808,6 +855,8 @@ function Workspace({ page, person }: { page: Destination; person: Person }) {
         ) : page === "dashboard" && data ? (
           <Overview data={data} />
         ) : page === "schedule" && data ? (
+          <div className="mp-stack">
+          <BookingPanel person={person} />
           <Panel
             title="Enrolled classes"
             action={
@@ -818,6 +867,7 @@ function Workspace({ page, person }: { page: Destination; person: Person }) {
           >
             <ScheduleList data={data} />
           </Panel>
+          </div>
         ) : page === "belt-tests" && data ? (
           <Progress data={data} />
         ) : page === "messages" ? (

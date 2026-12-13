@@ -1,3 +1,4 @@
+import { fillSeats } from "./booking";
 import { orgScopedProcedure, router } from "./_core/trpc";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -313,6 +314,7 @@ export const classesRouter = router({
           course
         );
         await tx.update(classes).set(changes).where(scope);
+        if (data.capacity != null && data.capacity > course.capacity) await fillSeats(tx, ctx.currentOrganizationId, id);
         return { success: true };
       });
     }),

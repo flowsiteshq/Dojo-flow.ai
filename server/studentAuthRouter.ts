@@ -1,3 +1,4 @@
+import { bookingInput, catalog, changeBooking, fillSeats } from "./booking";
 import { TRPCError } from "@trpc/server";
 import { parse } from "cookie";
 import { and, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
@@ -288,12 +289,15 @@ function rosterMutation(enroll: boolean) {
         .update(classes)
         .set({ enrolled: after.count })
         .where(and(eq(classes.id, room.id), eq(classes.organizationId, orgId)));
+      if (!enroll) await fillSeats(tx, orgId, room.id);
       return { success: true, message: enroll ? "Student enrolled successfully" : "Enrollment removed" };
     });
   });
 }
 
 export const studentAuthRouter = router({
+  bookingCatalog: verified.query(({ctx:{member:m}})=>catalog(m.db,m.orgId,m.person.id)),
+  changeBooking: verified.input(bookingInput).mutation(({ctx:{member:m},input})=>changeBooking(m.db,m.orgId,m.person.id,input)),
   login: publicProcedure
     .input(z.object({ email, password: z.string().min(1).max(256) }))
     .mutation(async ({ ctx, input }) => {

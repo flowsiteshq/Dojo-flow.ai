@@ -1,3 +1,4 @@
+import { bookingSetting, setBooking } from "./booking";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, desc, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
@@ -18,6 +19,7 @@ const realLead=or(isNull(leads.source),ne(leads.source,"Fictitious - Lead Orbit 
 const activeLead=notInArray(leads.status,["Enrolled","Lost/Winback"]);
 
 export const workspaceRouter=router({
+ bookingSetting, setBooking,
  find:school.input(z.object({q:z.string().trim().min(2).max(80)})).query(async({ctx:{db,org},input:{q}})=>{
    const [people,prospects,courses]=await Promise.all([
      db.select({id:students.id,first:students.firstName,last:students.lastName}).from(students)
