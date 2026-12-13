@@ -1,8 +1,9 @@
 import { router, protectedProcedure } from "./_core/trpc";
 import { z } from "zod";
 import { getDb } from "./db";
-import { floorPlans, floorPlanSpots, classSessions, sessionSpotAssignments, students } from "../drizzle/schema";
-import { eq, and, desc } from "drizzle-orm";
+import { floorPlans, floorPlanSpots, classSessions, sessionSpotAssignments, students, locations } from "../drizzle/schema";
+import { eq, and, desc, max } from "drizzle-orm";
+import { getDefaultProfileForTemplate, calculateMaxCapacity, isValidPosition } from "../client/src/lib/equipmentProfiles";
 
 /**
  * Floor Plans Router
@@ -150,130 +151,119 @@ function generateKarateSpots(
   return spots;
 }
 
+// Floor plans have a location foreign key, not an organizationId column.
+async function requireOwnedPlan(db:NonNullable<Awaited<ReturnType<typeof getDb>>>,orgId:number|null|undefined,id:number){
+  if(!orgId)throw new Error("No active organization");
+  const [row]=await db.select({plan:floorPlans}).from(floorPlans).innerJoin(locations,eq(floorPlans.locationId,locations.id)).where(and(eq(floorPlans.id,id),eq(locations.organizationId,orgId))).limit(1);
+  if(!row)throw new Error("Floor plan not found in your organization");
+  return row.plan;
+}
+async function ownedPlans(orgId:number|null|undefined){
+ const db=await getDb();if(!db)throw new Error("Database not available");if(!orgId)return [];
+ const rows=await db.select({plan:floorPlans}).from(floorPlans).innerJoin(locations,eq(floorPlans.locationId,locations.id)).where(eq(locations.organizationId,orgId));
+ return rows.map(row=>row.plan);
+}
+function roomProfile(template:string,spacing:number){
+ const base=getDefaultProfileForTemplate(template),clearance=Math.max(base.recommendedClearance,spacing||0);
+ return {...base,recommendedClearance:clearance,effectiveStationDiameter:base.baseDiameter+clearance*2,effectiveStationRadius:base.baseDiameter/2+clearance};
+}
+function initialPositions(width:number,length:number,template:string,spacing:number,count:number){
+ const profile=roomProfile(template,spacing),cap=calculateMaxCapacity(width,length,profile);
+ if(count>cap.maxCapacity)throw new Error(`Room planning capacity is ${cap.maxCapacity}; reduce the initial station count.`);
+ if(count===0)return [];
+ const cols=Math.min(cap.maxColumns,Math.max(Math.ceil(count/cap.maxRows),Math.ceil(Math.sqrt(count*width/length)))),rows=Math.ceil(count/cols);
+ const margin=profile.wallPadding+profile.effectiveStationRadius;
+ const distribute=(size:number,num:number,i:number)=>{const min=Math.ceil(margin/size*100),max=Math.floor((size-margin)/size*100);return num<=1?50:Math.round(min+i*(max-min)/(num-1));};
+ const positions=Array.from({length:count},(_,i)=>({x:distribute(width,cols,i%cols),y:distribute(length,rows,Math.floor(i/cols))}));
+ if(positions.some((p,i)=>!isValidPosition(p.x,p.y,width,length,profile,positions,i).valid))throw new Error("The layout cannot fit at the current coordinate precision. Reduce station count or increase room dimensions.");
+ return positions;
+}
 export const floorPlansRouter = router({
-  list: protectedProcedure.query(async () => {
-    const db = await getDb();
-    if (!db) throw new Error("Database not available");
-    return db.select().from(floorPlans);
+  list: protectedProcedure.query(({ctx})=>ownedPlans(ctx.currentOrganizationId)),
+  getAll: protectedProcedure.query(({ctx})=>ownedPlans(ctx.currentOrganizationId)),
+  getLocations: protectedProcedure.query(async ({ctx})=>{
+   const db=await getDb();if(!db)throw new Error("Database not available");if(!ctx.currentOrganizationId)return [];
+   return db.select({id:locations.id,name:locations.name}).from(locations).where(eq(locations.organizationId,ctx.currentOrganizationId));
+  }),
+  createLocation: protectedProcedure.input(z.object({name:z.string().trim().min(1).max(255)})).mutation(async ({input,ctx})=>{
+   const db=await getDb();if(!db)throw new Error("Database not available");if(!ctx.currentOrganizationId)throw new Error("No active organization");
+   const [result]=await db.insert(locations).values({name:input.name,organizationId:ctx.currentOrganizationId,isActive:1});
+   return {id:Number(result.insertId),name:input.name};
+  }),
+  getById: protectedProcedure.input(z.object({id:z.number()})).query(async ({input,ctx})=>{
+   const db=await getDb();if(!db)throw new Error("Database not available");
+   const plan=await requireOwnedPlan(db,ctx.currentOrganizationId,input.id);
+   const spots=await db.select().from(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,input.id)).orderBy(floorPlanSpots.spotNumber);
+   return {...plan,spots};
   }),
 
-  getAll: protectedProcedure.query(async () => {
-    const db = await getDb();
-    if (!db) throw new Error("Database not available");
-    return db.select().from(floorPlans);
+  create: protectedProcedure.input(z.object({
+    roomName:z.string().trim().min(1),lengthFeet:z.number().int().positive().max(1000),widthFeet:z.number().int().positive().max(1000),
+    templateType:templateTypeSchema,safetySpacing:z.number().int().min(0).max(30).default(3),locationId:z.number(),
+    safetySpacingFeet:z.number().int().min(0).max(30).optional(),matRotation:z.enum(["horizontal","vertical"]).optional(),notes:z.string().optional(),initialStationCount:z.number().int().min(0).max(500).optional(),
+  })).mutation(async ({input,ctx})=>{
+    const db=await getDb();if(!db)throw new Error("Database not available");
+    if(!ctx.currentOrganizationId)throw new Error("No active organization");
+    const [loc]=await db.select({id:locations.id}).from(locations).where(and(eq(locations.id,input.locationId),eq(locations.organizationId,ctx.currentOrganizationId))).limit(1);
+    if(!loc)throw new Error("Choose a location in your organization");
+    const spacing=input.safetySpacingFeet??input.safetySpacing,profile=roomProfile(input.templateType,spacing);
+    const cap=calculateMaxCapacity(input.widthFeet,input.lengthFeet,profile);
+    let count=input.initialStationCount??Math.min(cap.maxCapacity,500);
+    let positions:{x:number;y:number}[]=[];
+    if(input.initialStationCount!==undefined)positions=initialPositions(input.widthFeet,input.lengthFeet,input.templateType,spacing,count);
+    else {while(count>0){try{positions=initialPositions(input.widthFeet,input.lengthFeet,input.templateType,spacing,count);break;}catch{count--;}}}
+    return db.transaction(async tx=>{
+      const [insert]=await tx.insert(floorPlans).values({roomName:input.roomName,lengthFeet:input.lengthFeet,widthFeet:input.widthFeet,squareFeet:input.lengthFeet*input.widthFeet,templateType:input.templateType,locationId:input.locationId,safetySpacingFeet:spacing,matRotation:input.matRotation||"horizontal",notes:input.notes||null,bagsInstalled:input.templateType==="kickboxing_bags"?count:0,maxCapacity:cap.maxCapacity,defaultLayout:"grid"});
+      const id=Number(insert.insertId);
+      const kind=input.templateType==="kickboxing_bags"?"bag":input.templateType==="yoga_grid"?"mat":"rank_position";
+      if(positions.length)await tx.insert(floorPlanSpots).values(positions.map((p,i)=>({floorPlanId:id,spotNumber:i+1,spotLabel:`${kind==="bag"?"Bag":"Station"} ${i+1}`,positionX:p.x,positionY:p.y,spotType:kind,isAvailable:1})));
+      const [plan]=await tx.select().from(floorPlans).where(eq(floorPlans.id,id));
+      const spots=await tx.select().from(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,id));
+      return {...plan,spots};
+    });
   }),
-
-  getById: protectedProcedure
-    .input(z.object({ id: z.number() }))
-    .query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      const [plan] = await db
-        .select()
-        .from(floorPlans)
-        .where(eq(floorPlans.id, input.id));
-      
-      const spots = await db
-        .select()
-        .from(floorPlanSpots)
-        .where(eq(floorPlanSpots.floorPlanId, input.id));
-      
-      return { ...plan, spots };
-    }),
-
-  create: protectedProcedure
-    .input(
-      z.object({
-        roomName: z.string(),
-        lengthFeet: z.number(),
-        widthFeet: z.number(),
-        templateType: templateTypeSchema,
-        safetySpacing: z.number().default(3),
-        locationId: z.number(),
-      })
-    )
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      await db
-        .insert(floorPlans)
-        .values({
-          roomName: input.roomName,
-          lengthFeet: input.lengthFeet,
-          widthFeet: input.widthFeet,
-          squareFeet: input.lengthFeet * input.widthFeet,
-          templateType: input.templateType,
-          locationId: input.locationId,
-          bagsInstalled: 0,
-          defaultLayout: 'grid',
-        });
-      
-      // Get the created plan
-      const [plan] = await db
-        .select()
-        .from(floorPlans)
-        .where(eq(floorPlans.roomName, input.roomName))
-        .orderBy(desc(floorPlans.createdAt))
-        .limit(1);
-      
-      if (!plan) throw new Error("Failed to create floor plan");
-      
-      // Generate spots based on template
-      let spots: Array<{
-        floorPlanId: number;
-        spotNumber: number;
-        spotLabel: string;
-        positionX: number;
-        positionY: number;
-        spotType: "bag" | "mat" | "rank_position";
-        isAvailable: number;
-      }> = [];
-      
-      if (input.templateType === "kickboxing_bags") {
-        spots = generateKickboxingSpots(plan.id, input.lengthFeet, input.widthFeet, input.safetySpacing);
-      } else if (input.templateType === "yoga_grid") {
-        spots = generateYogaSpots(plan.id, input.lengthFeet, input.widthFeet, input.safetySpacing);
-      } else if (input.templateType === "karate_lines") {
-        spots = generateKarateSpots(plan.id, input.lengthFeet, input.widthFeet, input.safetySpacing);
-      }
-      
-      if (spots.length > 0) {
-        await db.insert(floorPlanSpots).values(spots);
-      }
-      
-      return { ...plan, spots };
-    }),
 
   update: protectedProcedure
     .input(
       z.object({
         id: z.number(),
         roomName: z.string().optional(),
-        lengthFeet: z.number().optional(),
-        widthFeet: z.number().optional(),
+        lengthFeet: z.number().int().positive().max(1000).optional(),
+        widthFeet: z.number().int().positive().max(1000).optional(),
         templateType: templateTypeSchema.optional(),
+        safetySpacingFeet:z.number().int().min(0).max(30).optional(),
+        matRotation:z.enum(["horizontal","vertical"]).optional(),
+        notes:z.string().nullable().optional(),
+        locationId:z.number().optional(),
         bagsOnHand: z.number().optional(),
         bagsInstalled: z.number().optional(),
         defaultLayout: z.enum(['grid', 'staggered', 'perimeter', 'wall']).optional(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input,ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
+      const current=await requireOwnedPlan(db,ctx.currentOrganizationId,input.id);
+      if(input.locationId!==undefined){const [loc]=await db.select({id:locations.id}).from(locations).where(and(eq(locations.id,input.locationId),eq(locations.organizationId,ctx.currentOrganizationId!))).limit(1);if(!loc)throw new Error('Choose a location in your organization');}
       const updateData: any = {};
+      if(input.locationId!==undefined)updateData.locationId=input.locationId;
+      if(input.safetySpacingFeet!==undefined)updateData.safetySpacingFeet=input.safetySpacingFeet;
+      if(input.matRotation!==undefined)updateData.matRotation=input.matRotation;
+      if(input.notes!==undefined)updateData.notes=input.notes;
+      const width=input.widthFeet??current.widthFeet,length=input.lengthFeet??current.lengthFeet;
+      if(width&&length){updateData.squareFeet=width*length;updateData.maxCapacity=calculateMaxCapacity(width,length,roomProfile(input.templateType??current.templateType,input.safetySpacingFeet??current.safetySpacingFeet)).maxCapacity;}
       if (input.roomName) updateData.roomName = input.roomName;
       if (input.lengthFeet) {
         updateData.lengthFeet = input.lengthFeet;
-        updateData.squareFeet = input.lengthFeet * (input.widthFeet || 40);
+
       }
       if (input.widthFeet) {
         updateData.widthFeet = input.widthFeet;
-        updateData.squareFeet = (input.lengthFeet || 30) * input.widthFeet;
+
       }
       if (input.templateType) updateData.templateType = input.templateType;
-      if (input.bagsOnHand !== undefined) updateData.bagsOnHand = input.bagsOnHand;
+      // Inventory is not stored on this table.
       if (input.bagsInstalled !== undefined) updateData.bagsInstalled = input.bagsInstalled;
       if (input.defaultLayout !== undefined) updateData.defaultLayout = input.defaultLayout;
       
@@ -306,12 +296,12 @@ export const floorPlansRouter = router({
 
   delete: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input,ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      await db.delete(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId, input.id));
-      await db.delete(floorPlans).where(eq(floorPlans.id, input.id));
+      await requireOwnedPlan(db,ctx.currentOrganizationId,input.id);
+      await db.transaction(async tx=>{await tx.delete(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,input.id));await tx.delete(floorPlans).where(eq(floorPlans.id,input.id));});
       
       return { success: true };
     }),
@@ -319,9 +309,10 @@ export const floorPlansRouter = router({
   // Get spots for a floor plan
   getSpots: protectedProcedure
     .input(z.object({ floorPlanId: z.number() }))
-    .query(async ({ input }) => {
+    .query(async ({ input,ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
+      await requireOwnedPlan(db,ctx.currentOrganizationId,input.floorPlanId);
       return db
         .select()
         .from(floorPlanSpots)
@@ -333,19 +324,22 @@ export const floorPlansRouter = router({
     .input(
       z.object({
         spotId: z.number(),
-        positionX: z.number(),
-        positionY: z.number(),
+        positionX: z.number().min(0).max(100),
+        positionY: z.number().min(0).max(100),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input,ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
+      const [spot]=await db.select({floorPlanId:floorPlanSpots.floorPlanId}).from(floorPlanSpots).where(eq(floorPlanSpots.id,input.spotId)).limit(1);
+      if(!spot)throw new Error("Station not found");
+      await requireOwnedPlan(db,ctx.currentOrganizationId,spot.floorPlanId);
       await db
         .update(floorPlanSpots)
         .set({
-          positionX: input.positionX,
-          positionY: input.positionY,
+          positionX: Math.round(input.positionX),
+          positionY: Math.round(input.positionY),
         })
         .where(eq(floorPlanSpots.id, input.spotId));
       
@@ -360,34 +354,48 @@ export const floorPlansRouter = router({
         spots: z.array(
           z.object({
             spotId: z.number(),
-            positionX: z.number(),
-            positionY: z.number(),
+            positionX: z.number().min(0).max(100),
+            positionY: z.number().min(0).max(100),
           })
         ),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input,ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
 
-      // Update each spot's position
-      for (const spot of input.spots) {
-        await db
-          .update(floorPlanSpots)
-          .set({
-            positionX: spot.positionX,
-            positionY: spot.positionY,
-          })
-          .where(
-            and(
-              eq(floorPlanSpots.id, spot.spotId),
-              eq(floorPlanSpots.floorPlanId, input.floorPlanId)
-            )
-          );
-      }
-
+      await requireOwnedPlan(db,ctx.currentOrganizationId,input.floorPlanId);
+      const existing=await db.select({id:floorPlanSpots.id}).from(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,input.floorPlanId));
+      const ids=new Set(existing.map(s=>s.id));if(input.spots.some(s=>!ids.has(s.spotId))||new Set(input.spots.map(s=>s.spotId)).size!==input.spots.length)throw new Error("Invalid station list");
+      await db.transaction(async tx=>{for(const spot of input.spots)await tx.update(floorPlanSpots).set({positionX:Math.round(spot.positionX),positionY:Math.round(spot.positionY)}).where(and(eq(floorPlanSpots.id,spot.spotId),eq(floorPlanSpots.floorPlanId,input.floorPlanId)));});
       return { success: true, updatedCount: input.spots.length };
     }),
+
+  addSpot: protectedProcedure.input(z.object({floorPlanId:z.number(),positionX:z.number().int().min(0).max(100),positionY:z.number().int().min(0).max(100)})).mutation(async ({input,ctx})=>{
+    const db=await getDb();if(!db)throw new Error("Database not available");
+    const plan=await requireOwnedPlan(db,ctx.currentOrganizationId,input.floorPlanId);
+    if(!plan.widthFeet||!plan.lengthFeet)throw new Error("Room dimensions required");
+    const profile=roomProfile(plan.templateType,plan.safetySpacingFeet);
+    return db.transaction(async tx=>{
+      const spots=await tx.select().from(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,plan.id));
+      if(spots.length>=calculateMaxCapacity(plan.widthFeet!,plan.lengthFeet!,profile).maxCapacity)throw new Error("Room has reached its configured planning capacity");
+      const coords=spots.filter(s=>s.positionX!==null&&s.positionY!==null).map(s=>({x:s.positionX!,y:s.positionY!}));
+      if(!isValidPosition(input.positionX,input.positionY,plan.widthFeet!,plan.lengthFeet!,profile,coords).valid)throw new Error("Station position does not meet the modeled clearance");
+      const next=Math.max(0,...spots.map(s=>s.spotNumber))+1,kind=plan.templateType==="kickboxing_bags"?"bag":plan.templateType==="yoga_grid"?"mat":"rank_position";
+      await tx.insert(floorPlanSpots).values({floorPlanId:plan.id,spotNumber:next,spotLabel:`${kind==="bag"?"Bag":"Station"} ${next}`,positionX:input.positionX,positionY:input.positionY,spotType:kind,isAvailable:1});
+      if(kind==="bag")await tx.update(floorPlans).set({bagsInstalled:spots.length+1}).where(eq(floorPlans.id,plan.id));
+      return {success:true};
+    });
+  }),
+  removeSpot: protectedProcedure.input(z.object({floorPlanId:z.number(),spotId:z.number()})).mutation(async ({input,ctx})=>{
+    const db=await getDb();if(!db)throw new Error("Database not available");const plan=await requireOwnedPlan(db,ctx.currentOrganizationId,input.floorPlanId);
+    const [spot]=await db.select().from(floorPlanSpots).where(and(eq(floorPlanSpots.floorPlanId,plan.id),eq(floorPlanSpots.id,input.spotId))).limit(1);
+    if(!spot)throw new Error("Station not found");
+    const [assignment]=await db.select({id:sessionSpotAssignments.id}).from(sessionSpotAssignments).where(eq(sessionSpotAssignments.spotId,spot.id)).limit(1);
+    if(assignment)throw new Error("This station has session assignments; it cannot be removed without reviewing them.");
+    await db.transaction(async tx=>{await tx.delete(floorPlanSpots).where(and(eq(floorPlanSpots.id,spot.id),eq(floorPlanSpots.floorPlanId,plan.id)));if(plan.templateType==="kickboxing_bags"){const remaining=await tx.select({id:floorPlanSpots.id}).from(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,plan.id));await tx.update(floorPlans).set({bagsInstalled:remaining.length}).where(eq(floorPlans.id,plan.id));}});
+    return {success:true};
+  }),
 
   // Get student assignments for a session
   getSessionAssignments: protectedProcedure
@@ -484,10 +492,11 @@ export const floorPlansRouter = router({
         layout: z.enum(["grid", "staggered", "perimeter", "wall"]),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input,ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
 
+      await requireOwnedPlan(db,ctx.currentOrganizationId,input.floorPlanId);
       // Get the floor plan to access dimensions
       const [plan] = await db
         .select()
@@ -534,10 +543,11 @@ export const floorPlansRouter = router({
         backgroundOpacity: z.number().min(0).max(100).optional(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input,ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
 
+      await requireOwnedPlan(db,ctx.currentOrganizationId,input.floorPlanId);
       const updateData: any = {
         backgroundImageUrl: input.backgroundImageUrl,
       };
@@ -567,10 +577,11 @@ export const floorPlansRouter = router({
         backgroundOpacity: z.number().min(0).max(100),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input,ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
 
+      await requireOwnedPlan(db,ctx.currentOrganizationId,input.floorPlanId);
       await db
         .update(floorPlans)
         .set({ backgroundOpacity: input.backgroundOpacity })
