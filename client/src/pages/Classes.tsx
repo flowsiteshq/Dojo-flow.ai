@@ -14,6 +14,8 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import FloorPlanManager from '../components/FloorPlanManagerNew';
 import OverallSchedule from '@/components/OverallSchedule';
+import ClassWorkspace from '@/components/ClassWorkspace';
+import { classDays, readClassTimes, PERIODS, type Weekday, type Period } from '@/components/classScheduleModel';
 import { trpc } from '@/lib/trpc';
 
 const API_URL = '/api';  // Use relative path to work from any device
@@ -283,12 +285,11 @@ const ClassForm = ({
       if (!sameInstructor) return false;
       
       // Parse class days from schedule (e.g., "Mon, Wed" or "Mon/Wed")
-      const classDays = cls.schedule ? cls.schedule.split(/[,\/]/).map((d: string) => d.trim()) : [];
+      const scheduledDays = classDays(cls);
       // Check if days overlap
-      if (!daysOverlap(formData.days, classDays)) return false;
+      if (!daysOverlap(formData.days, scheduledDays)) return false;
       // Parse class times (e.g., "4:30 PM - 5:15 PM" or stored as startTime/endTime)
-      const classStart = cls.startTime || '';
-      const classEnd = cls.endTime || '';
+      const {start:classStart,end:classEnd}=readClassTimes(cls);
       // Check if times overlap
       return timeRangesOverlap(formData.startTime, formData.endTime, classStart, classEnd);
     });
@@ -297,7 +298,7 @@ const ClassForm = ({
     
     // Format conflict message
     const conflict = conflicts[0];
-    const conflictDays = conflict.schedule || '';
+    const conflictDays = classDays(conflict).join(', ');
     const conflictTime = conflict.time || `${conflict.startTime} - ${conflict.endTime}`;
     
     // Get instructor name for display
@@ -359,7 +360,7 @@ const ClassForm = ({
             ]}
             placeholder="Select instructor"
             isDark={isDark}
-            error={instructorConflict}
+            error={!!instructorConflict}
           />
         </div>
       </div>
@@ -389,7 +390,7 @@ const ClassForm = ({
             <SelectTrigger className="!h-12 text-base rounded-xl">
               <SelectValue placeholder="All Levels" />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent data-class-theme={isDark?"dark":"light"} className="df-class-select-popup">
               <SelectItem value="Beginner">Beginner</SelectItem>
               <SelectItem value="Intermediate">Intermediate</SelectItem>
               <SelectItem value="Advanced">Advanced</SelectItem>
@@ -628,32 +629,24 @@ const ClassForm = ({
 };
 
 export default function Classes({ onLogout, theme, toggleTheme }) {
-  const isDarkMode = useDarkMode()
+  const { theme: currentTheme } = useTheme();
+  const isDarkMode = currentTheme !== 'light';
   // Fetch classes from database
-  const { data: classes = [], refetch: refetchClasses, isLoading: classesLoading } = trpc.classes.getAll.useQuery();
+  const { data: classes = [], refetch: refetchClasses, isLoading: classesLoading, isError: classesError } = trpc.classes.getAll.useQuery();
   
   // Fetch programs from database
-  const { data: programs = [] } = trpc.kai.programs.list.useQuery({});
+  const { data: programs = [], isSuccess: programsLoaded } = trpc.kai.programs.list.useQuery({});
   
   // Fetch floor plans
   const { data: floorPlansData } = trpc.floorPlans.list.useQuery({});
   
   // Fetch dojo settings for schedule branding
   const { data: dojoSettings } = trpc.kai.settings.getSettings.useQuery({});
-  const [stats, setStats] = useState({
-    totalClasses: 0,
-    totalStudents: 0,
-    avgClassSize: 0,
-    activeInstructors: 0
-  });
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingClass, setEditingClass] = useState(null);
   const [loading, setLoading] = useState(true);
   
-  // Sorting state
-  const [sortBy, setSortBy] = useState<'name' | 'createdAt' | 'dayOfWeek'>('createdAt');
-  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [instructors, setInstructors] = useState<{
     id: number;
     name: string;
@@ -743,12 +736,6 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
     }
   }, [classesLoading]);
 
-   // Recalculate stats when classes data changes (from tRPC)
-  useEffect(() => {
-    if (classes.length > 0) {
-      calculateStats(classes);
-    }
-  }, [classes]);
 
   // Fetch students and enrollments when enrollment modal opens
   useEffect(() => {
@@ -804,39 +791,6 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
     }
   };
 
-  const calculateStats = async (classesData) => {
-    const totalClasses = classesData.length;
-    const totalStudents = classesData.reduce((sum, cls) => sum + (cls.enrolled || 0), 0);
-    const avgClassSize = totalClasses > 0 ? Math.round(totalStudents / totalClasses) : 0;
-    
-    // Get instructor count from Staff API
-    try {
-      const response = await fetch(`${API_URL}/staff/stats`);
-      const staffStats = await response.json();
-      console.log('Staff Stats API Response:', staffStats);
-      const activeInstructors = (staffStats.instructors || 0) + (staffStats.assistants || 0);
-      console.log('Active Instructors Count:', activeInstructors);
-      
-      setStats({
-        totalClasses,
-        totalStudents,
-        avgClassSize,
-        activeInstructors
-      });
-      console.log('Stats set to:', { totalClasses, totalStudents, avgClassSize, activeInstructors });
-    } catch (error) {
-      console.error('Error fetching staff stats:', error);
-      // Fallback to counting from classes
-      const activeInstructors = new Set(classesData.map(cls => cls.instructor)).size;
-      setStats({
-        totalClasses,
-        totalStudents,
-        avgClassSize,
-        activeInstructors
-      });
-    }
-  };
-
   const handleInputChange = (e) => {
     const { name, value } = e.target;
     setFormData(prev => ({ ...prev, [name]: value }));
@@ -878,6 +832,7 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
       endTime: '',
       room: '',
       capacity: '',
+      floorPlanId: null,
       ageMin: '',
       ageMax: '',
       monthlyCost: '',
@@ -930,6 +885,7 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
           startTime: formData.startTime,  // 24h format for schedule grid
           endTime: formData.endTime,
           room: formData.room,
+          floorPlanId: formData.floorPlanId,
           capacity: parseInt(formData.capacity) || 15,
           ageMin: parseInt(formData.ageMin) || null,
           ageMax: parseInt(formData.ageMax) || null,
@@ -979,14 +935,10 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
     setEditingClass(classItem);
     
     // Parse schedule string into days array
-    const scheduleStr = classItem.day_of_week || classItem.schedule || '';
-    const daysArray = scheduleStr.split(',').map(d => d.trim()).filter(d => d);
+    const daysArray = classDays(classItem);
     
     // Parse time string into start and end times
-    const timeStr = classItem.time || '';
-    const timeParts = timeStr.split(' - ');
-    const startTime = timeParts[0] ? parseTimeTo24h(timeParts[0]) : '';
-    const endTime = timeParts[1] ? parseTimeTo24h(timeParts[1]) : '';
+    const {start:startTime,end:endTime}=readClassTimes(classItem);
     
     // Try to find matching program from the class name
     // e.g., "Little Ninjas Basics" should match "Little Ninjas" program
@@ -1038,6 +990,7 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
       endTime: endTime,
       room: classItem.room || 'Main Dojo',
       capacity: classItem.capacity?.toString() || '20',
+      floorPlanId: classItem.floorPlanId || null,
       ageMin: classItem.age_min?.toString() || '',
       ageMax: classItem.age_max?.toString() || '',
       monthlyCost: classItem.monthly_cost?.toString() || '',
@@ -1076,7 +1029,10 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
           instructorId: formData.instructorId,
           schedule: schedule,
           time: time,
+          startTime: formData.startTime,
+          endTime: formData.endTime,
           room: formData.room,
+          floorPlanId: formData.floorPlanId,
           capacity: parseInt(formData.capacity) || 15,
           ageMin: parseInt(formData.ageMin) || null,
           ageMax: parseInt(formData.ageMax) || null,
@@ -1161,101 +1117,42 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
     }
   };
 
-  // ClassForm now defined outside component
+  const openAddClass = (day?: Weekday, period?: Period) => {
+    resetForm();
+    const slot = PERIODS.find(p=>p.id===period);
+    if(day) setFormData(prev=>({...prev,days:[day],startTime:slot?.start||'',endTime:slot?.end||''}));
+    setIsAddModalOpen(true);
+  };
 
   return (
     <ManagementLayout>
-      {/* Breadcrumb Navigation */}
-      <div className={`backdrop-blur-sm border-b px-6 py-2 ${isDarkMode ? 'bg-[#18181A] border-white/10' : 'bg-background/80 border-border/40'}`}>
-        <Breadcrumb
-          items={[
-            { label: 'Dashboard', href: '/dashboard' },
-            { label: 'Classes', href: '/classes' },
-          ]}
+      <div>
+        <ClassWorkspace
+          theme={currentTheme}
+          classes={classes}
+          loading={loading||classesLoading}
+          error={classesError}
+          instructorCount={instructorsData ? instructorsData.length : null}
+          programCount={programsLoaded ? programs.length : null}
+          onRetry={fetchClasses}
+          onAdd={openAddClass}
+          onEdit={handleEditClass}
+          onEnroll={c=>{setSelectedClassForEnrollment(c);setIsEnrollmentModalOpen(true);}}
+          onFloor={c=>{setSelectedClassForFloorPlan(c);setIsFloorPlanModalOpen(true);}}
+          onInstructor={c=>window.open(`/instructor-view/${c.id}`,'_blank')}
+          onDelete={handleDeleteClass}
+          onPrograms={()=>window.location.assign('/programs')}
+          selectedIds={selectedClassIds}
+          selectionMode={isSelectionMode}
+          onToggleSelectionMode={()=>{setIsSelectionMode(v=>!v);setSelectedClassIds([]);}}
+          onToggleClass={toggleClassSelection}
+          onSelectAll={toggleSelectAll}
+          onDeleteSelected={handleBulkDelete}
+          deleting={bulkDeleteMutation.isLoading}
+          printPanel={<OverallSchedule classes={classes.filter(c=>!c.recurringPattern||c.recurringPattern==='weekly')} isDark={isDarkMode} onClassClick={handleEditClass} dojoSettings={dojoSettings}/>}
         />
-      </div>
-
-      <div className={`p-6 max-w-7xl mx-auto ${isDarkMode ? 'bg-[#0F1115]' : ''}`}>
-        {/* Header */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between mb-6 gap-4">
-          <div>
-            <h1 className="text-3xl font-bold mb-2">Class Schedule</h1>
-            <p className="text-muted-foreground">Manage your dojo's class schedule and enrollment</p>
-          </div>
-          
-          <div className="flex items-center gap-3">
-            {/* Sorting Controls */}
-            <div className="flex items-center gap-2">
-              <Select value={sortBy} onValueChange={(value: 'name' | 'createdAt' | 'dayOfWeek') => setSortBy(value)}>
-                <SelectTrigger className="w-[140px] h-9">
-                  <ArrowUpDown className="h-4 w-4 mr-2" />
-                  <SelectValue placeholder="Sort by" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="createdAt">Date Created</SelectItem>
-                  <SelectItem value="name">Class Name</SelectItem>
-                  <SelectItem value="dayOfWeek">Day of Week</SelectItem>
-                </SelectContent>
-              </Select>
-              <Button
-                variant="outline"
-                size="icon"
-                className="h-9 w-9"
-                onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
-                title={sortOrder === 'asc' ? 'Ascending' : 'Descending'}
-              >
-                {sortOrder === 'asc' ? <ArrowUp className="h-4 w-4" /> : <ArrowDown className="h-4 w-4" />}
-              </Button>
-            </div>
-            
-            <div className="flex items-center gap-2">
-              {classes.length > 0 && (
-                <>
-                  <Button
-                    variant={isSelectionMode ? "default" : "outline"}
-                    onClick={() => {
-                      setIsSelectionMode(!isSelectionMode);
-                      setSelectedClassIds([]);
-                    }}
-                    className="flex items-center gap-2"
-                  >
-                    {isSelectionMode ? 'Cancel Selection' : 'Select Multiple'}
-                  </Button>
-                  
-                  {isSelectionMode && (
-                    <>
-                      <Button
-                        variant="outline"
-                        onClick={toggleSelectAll}
-                        className="flex items-center gap-2"
-                      >
-                        {selectedClassIds.length === classes.length ? 'Deselect All' : 'Select All'}
-                      </Button>
-                      
-                      <Button
-                        variant="destructive"
-                        onClick={handleBulkDelete}
-                        disabled={selectedClassIds.length === 0 || bulkDeleteMutation.isLoading}
-                        className="flex items-center gap-2"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        Delete Selected ({selectedClassIds.length})
-                      </Button>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-
           <Dialog open={isAddModalOpen} onOpenChange={setIsAddModalOpen}>
-            <DialogTrigger asChild>
-              <Button className="flex items-center gap-2">
-                <Plus className="h-5 w-5" />
-                Add New Class
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="max-w-2xl max-h-[90vh] overflow-visible flex flex-col">
+            <DialogContent data-class-theme={currentTheme} className="df-class-dialog max-w-2xl max-h-[90vh] overflow-visible flex flex-col">
               <DialogHeader className="flex-shrink-0">
                 <DialogTitle>Add Class Time</DialogTitle>
                 <p className="text-sm text-muted-foreground mt-1">
@@ -1288,260 +1185,10 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
               </div>
             </DialogContent>
           </Dialog>
-        </div>
-
-        {/* Stats Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-          <div className={`p-6 rounded-lg border ${isDarkMode ? 'bg-[#18181A] border-white/10' : 'bg-card'}`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-muted-foreground text-sm">Total Classes</p>
-                <p className="text-3xl font-bold mt-1">{stats.totalClasses}</p>
-              </div>
-              <div className="p-3 bg-primary/10 rounded-lg">
-                <Calendar className="h-8 w-8 text-primary" />
-              </div>
-            </div>
-          </div>
-
-          <div className={`p-6 rounded-lg border ${isDarkMode ? 'bg-[#18181A] border-white/10' : 'bg-card'}`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-muted-foreground text-sm">Total Students</p>
-                <p className="text-3xl font-bold mt-1">{stats.totalStudents}</p>
-              </div>
-              <div className="p-3 bg-green-500/10 rounded-lg">
-                <Users className="h-8 w-8 text-green-500" />
-              </div>
-            </div>
-          </div>
-
-          <div className={`p-6 rounded-lg border ${isDarkMode ? 'bg-[#18181A] border-white/10' : 'bg-card'}`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-muted-foreground text-sm">Avg Class Size</p>
-                <p className="text-3xl font-bold mt-1">{stats.avgClassSize}</p>
-              </div>
-              <div className="p-3 bg-blue-500/10 rounded-lg">
-                <User className="h-8 w-8 text-blue-500" />
-              </div>
-            </div>
-          </div>
-
-          <div className={`p-6 rounded-lg border ${isDarkMode ? 'bg-[#18181A] border-white/10' : 'bg-card'}`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-muted-foreground text-sm">Active Instructors</p>
-                <p className="text-3xl font-bold mt-1">{stats.activeInstructors}</p>
-              </div>
-              <div className="p-3 bg-purple-500/10 rounded-lg">
-                <User className="h-8 w-8 text-purple-500" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Overall Schedule - Master Grid */}
-        {!loading && classes.length > 0 && (
-          <OverallSchedule
-            classes={classes}
-            isDark={isDarkMode}
-            onClassClick={handleEditClass}
-            dojoSettings={dojoSettings}
-          />
-        )}
-
-        {/* Classes Grid */}
-        {loading ? (
-          <div className="text-center py-12">
-            <p className="text-muted-foreground">Loading classes...</p>
-          </div>
-        ) : classes.length === 0 ? (
-          <div className={`text-center py-12 rounded-lg border ${isDarkMode ? 'bg-[#18181A] border-white/10' : 'bg-card'}`}>
-            <Calendar className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
-            <h3 className="text-xl font-semibold mb-2">No Classes Yet</h3>
-            <p className="text-muted-foreground mb-4">Get started by adding your first class</p>
-            <Button onClick={() => setIsAddModalOpen(true)}>
-              <Plus className="h-4 w-4 mr-2" />
-              Add Your First Class
-            </Button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {[...classes].sort((a, b) => {
-              // Day of week order mapping
-              const dayOrder = { 'Mon': 1, 'Tue': 2, 'Wed': 3, 'Thu': 4, 'Fri': 5, 'Sat': 6, 'Sun': 7 };
-              
-              let comparison = 0;
-              
-              if (sortBy === 'name') {
-                comparison = (a.name || '').localeCompare(b.name || '');
-              } else if (sortBy === 'createdAt') {
-                const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-                const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-                comparison = dateA - dateB;
-              } else if (sortBy === 'dayOfWeek') {
-                const dayA = a.day_of_week || a.schedule || '';
-                const dayB = b.day_of_week || b.schedule || '';
-                const orderA = dayOrder[dayA] || 8;
-                const orderB = dayOrder[dayB] || 8;
-                comparison = orderA - orderB;
-              }
-              
-              return sortOrder === 'asc' ? comparison : -comparison;
-            }).map((classItem) => (
-              <div key={classItem.id} id={`class-${classItem.id}`} className={`p-6 rounded-lg border hover:border-primary transition-all duration-300 relative ${isDarkMode ? 'bg-[#18181A] border-white/10' : 'bg-card'} ${isSelectionMode && selectedClassIds.includes(classItem.id) ? 'ring-2 ring-primary' : ''}`}>
-                {isSelectionMode && (
-                  <div className="absolute top-4 left-4">
-                    <input
-                      type="checkbox"
-                      checked={selectedClassIds.includes(classItem.id)}
-                      onChange={() => toggleClassSelection(classItem.id)}
-                      className="w-5 h-5 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer"
-                    />
-                  </div>
-                )}
-                <div className={`flex items-start justify-between mb-4 ${isSelectionMode ? 'ml-8' : ''}`}>
-                  <div>
-                    <h3 className="text-lg font-semibold mb-1">{classItem.name}</h3>
-                    <span className="inline-block px-2 py-1 text-xs rounded bg-primary/10 text-primary">
-                      {classItem.level}
-                    </span>
-                  </div>
-                  <div className="flex gap-1">
-                    {/* Show Floor Plan button for Kickboxing classes */}
-                    {classItem.type === 'Kickboxing' && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setSelectedClassForFloorPlan(classItem);
-                            setIsFloorPlanModalOpen(true);
-                          }}
-                          title="Configure Floor Plan"
-                        >
-                          <LayoutGrid className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => window.open(`/instructor-view/${classItem.id}`, '_blank')}
-                          title="Instructor View - Bag Assignments"
-                        >
-                          <Eye className="h-4 w-4" />
-                        </Button>
-                      </>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => handleEditClass(classItem)}
-                    >
-                      <Edit className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => handleDeleteClass(classItem.id)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="space-y-2 text-sm">
-                  <div className="flex items-center gap-2 text-muted-foreground">
-                    <User className="h-4 w-4" />
-                    <span>{classItem.instructor}</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-muted-foreground">
-                    <Calendar className="h-4 w-4" />
-                    <span>
-                      {(() => {
-                        const days = classItem.day_of_week || classItem.schedule || '';
-                        // If it contains commas, it's a multi-day class - format it nicely
-                        if (days.includes(',')) {
-                          return days.split(',').map(d => d.trim()).join(', ');
-                        }
-                        return days;
-                      })()}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 text-muted-foreground">
-                    <Clock className="h-4 w-4" />
-                    <span>{classItem.time}</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-muted-foreground">
-                    <MapPin className="h-4 w-4" />
-                    <span>Main Dojo</span>
-                  </div>
-                </div>
-
-                <div className="mt-4 pt-4 border-t">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm text-muted-foreground">Enrollment</span>
-                    <span className="text-sm font-semibold">
-                      {classItem.enrolled || 0} / {classItem.is_unlimited_capacity ? '∞' : classItem.capacity}
-                    </span>
-                  </div>
-                  <div className="mt-2 bg-secondary rounded-full h-2">
-                    <div
-                      className="bg-primary h-2 rounded-full transition-all"
-                      style={{
-                        width: classItem.is_unlimited_capacity 
-                          ? '0%' 
-                          : `${Math.min(((classItem.enrolled || 0) / classItem.capacity) * 100, 100)}%`
-                      }}
-                    />
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="w-full mt-2"
-                    onClick={() => {
-                      setSelectedClassForEnrollment(classItem);
-                      setIsEnrollmentModalOpen(true);
-                    }}
-                  >
-                    <Users className="h-4 w-4 mr-2" />
-                    Manage Enrollments
-                  </Button>
-                </div>
-
-                {classItem.monthly_cost && (
-                  <div className="mt-4 text-center">
-                    <span className="text-2xl font-bold text-primary">
-                      ${classItem.monthly_cost}
-                    </span>
-                    <span className="text-sm text-muted-foreground">/month</span>
-                  </div>
-                )}
-
-                {/* Creation timestamp */}
-                {classItem.createdAt && (
-                  <div className="mt-3 pt-3 border-t border-dashed border-muted-foreground/20">
-                    <p className="text-xs text-muted-foreground/60 text-center">
-                      Created {new Date(classItem.createdAt).toLocaleDateString('en-US', {
-                        month: 'short',
-                        day: 'numeric',
-                        year: 'numeric'
-                      })} at {new Date(classItem.createdAt).toLocaleTimeString('en-US', {
-                        hour: 'numeric',
-                        minute: '2-digit',
-                        hour12: true
-                      })}
-                    </p>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
 
         {/* Edit Modal */}
         <Dialog open={isEditModalOpen} onOpenChange={setIsEditModalOpen}>
-          <DialogContent className="max-w-4xl max-h-[90vh] overflow-visible flex flex-col">
+          <DialogContent data-class-theme={currentTheme} className="df-class-dialog max-w-4xl max-h-[90vh] overflow-visible flex flex-col">
             <DialogHeader className="flex-shrink-0">
               <DialogTitle>Edit Class Time</DialogTitle>
               <p className="text-sm text-muted-foreground mt-1">
@@ -1586,7 +1233,7 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
         {/* Floor Plan Manager Modal */}
         {/* Success Confirmation Modal */}
         <Dialog open={isSuccessModalOpen} onOpenChange={setIsSuccessModalOpen}>
-          <DialogContent className="sm:max-w-md">
+          <DialogContent data-class-theme={currentTheme} className="df-class-dialog sm:max-w-md">
             <DialogHeader>
               <div className="flex flex-col items-center text-center">
                 <div className="w-16 h-16 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mb-4">
@@ -1741,7 +1388,7 @@ export default function Classes({ onLogout, theme, toggleTheme }) {
             setEnrollmentSearchQuery('');
           }
         }}>
-          <DialogContent className="max-w-2xl max-h-[80vh] overflow-visible flex flex-col">
+          <DialogContent data-class-theme={currentTheme} className="df-class-dialog max-w-2xl max-h-[80vh] overflow-visible flex flex-col">
             <DialogHeader className="flex-shrink-0">
               <DialogTitle className="flex items-center gap-2">
                 <Users className="h-5 w-5" />

@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef } from 'react';
+import { classDays, readClassTimes } from './classScheduleModel';
 import { Button } from '@/components/ui/button';
 import { Printer, Download, QrCode } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -144,76 +145,20 @@ export default function OverallSchedule({
   const dojoPhone = dojoSettings?.contactPhone || '';
   const dojoWebsite = dojoSettings?.website || '';
 
-  // Generate time slots for a given day
-  const getTimeSlots = (dayIndex: number): number[] => {
-    const isWeekend = dayIndex >= 5; // Sat = 5, Sun = 6
-    const start = isWeekend ? WEEKEND_START : WEEKDAY_START;
-    const end = isWeekend ? WEEKEND_END : WEEKDAY_END;
-    const slots: number[] = [];
-    for (let hour = start; hour < end; hour++) {
-      slots.push(hour);
-    }
-    return slots;
-  };
-
-  // Get all unique time slots across all days
+  // Use a shared full daily range and expand it for morning or late classes.
   const allTimeSlots = useMemo(() => {
-    const slots = new Set<number>();
-    for (let i = 0; i < 7; i++) {
-      getTimeSlots(i).forEach(s => slots.add(s));
-    }
-    return Array.from(slots).sort((a, b) => a - b);
-  }, []);
-
-  // Group classes by day
-  const classesByDay = useMemo(() => {
-    const grouped: Record<string, ClassItem[]> = {};
-    DAYS.forEach(day => {
-      grouped[day] = [];
-    });
-    
-    classes.forEach(cls => {
-      // Get day from either field (camelCase or snake_case)
-      const dayStr = cls.dayOfWeek || cls.day_of_week || cls.schedule;
-      if (!dayStr) {
-        console.log('[OverallSchedule] Class has no day:', cls.name);
-        return;
-      }
-      
-      // Handle comma-separated days (e.g., "Monday,Wednesday" or "Monday, Wednesday")
-      const days = dayStr.split(',').map(d => d.trim());
-      
-      days.forEach(day => {
-        // Remove any extra whitespace and normalize
-        const cleanDay = day.trim();
-        
-        // Try to match full day name (case-insensitive)
-        const dayIndex = FULL_DAYS.findIndex(d => d.toLowerCase() === cleanDay.toLowerCase());
-        
-        if (dayIndex >= 0) {
-          // Found a match - use the short day abbreviation
-          const shortDay = DAYS[dayIndex];
-          grouped[shortDay].push(cls);
-          console.log(`[OverallSchedule] Placed "${cls.name}" in ${shortDay} column (from "${cleanDay}")`);
-        } else {
-          // Try to match short day name (Mon, Tue, etc.)
-          const shortDayIndex = DAYS.findIndex(d => d.toLowerCase() === cleanDay.toLowerCase());
-          if (shortDayIndex >= 0) {
-            grouped[DAYS[shortDayIndex]].push(cls);
-            console.log(`[OverallSchedule] Placed "${cls.name}" in ${DAYS[shortDayIndex]} column (from "${cleanDay}")`);
-          } else {
-            console.warn(`[OverallSchedule] Could not match day "${cleanDay}" for class "${cls.name}"`);
-          }
-        }
-      });
-    });
-    
-    console.log('[OverallSchedule] Classes grouped by day:', grouped);
-    console.log('[OverallSchedule] Saturday classes count:', grouped['Sat']?.length || 0);
-    console.log('[OverallSchedule] Sunday classes count:', grouped['Sun']?.length || 0);
-    console.log('[OverallSchedule] All days:', Object.keys(grouped));
-    return grouped;
+    const times=classes.map(cls=>readClassTimes(cls));
+    const starts=times.filter(t=>t.start).map(t=>Math.floor(timeToMinutes(t.start)/60));
+    const ends=times.filter(t=>t.end).map(t=>Math.ceil(timeToMinutes(t.end)/60));
+    const start=Math.min(8,...starts),end=Math.min(24,Math.max(21,...ends,...starts.map(h=>h+1)));
+    return Array.from({length:end-start},(_,i)=>start+i);
   }, [classes]);
+  const getTimeSlots = (_dayIndex:number) => allTimeSlots;
+  const classesByDay = useMemo(() => {
+    const grouped:Record<string,ClassItem[]>={};DAYS.forEach(day=>grouped[day]=[]);
+    for(const cls of classes)for(const day of classDays(cls))grouped[day].push(cls);
+    return grouped;
+  },[classes]);
 
   // Get classes for a specific day and time slot
   const getClassesForSlot = (day: string, hour: number): ClassItem[] => {
@@ -224,7 +169,8 @@ export default function OverallSchedule({
         const parsed = parseTimeRange(cls.time);
         startTime = parsed.start;
       }
-      const startMinutes = timeToMinutes(startTime || '');
+      if(!startTime)return false;
+      const startMinutes = timeToMinutes(startTime);
       const startHour = Math.floor(startMinutes / 60);
       return startHour === hour;
     }) || [];
