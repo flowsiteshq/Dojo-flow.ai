@@ -235,7 +235,21 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
 
   return (
     <ManagementLayout>
-      <div className={`min-h-full transition-all duration-[180ms] ease-out ${isDarkMode ? 'bg-[#0A0A0A]' : 'bg-[#F6F7F9]'}`}>
+      <div className={viewMode === "orbit" ? "df-orbit-page" : `min-h-full transition-all duration-[180ms] ease-out ${isDarkMode ? "bg-[#0A0A0A]" : "bg-[#F6F7F9]"}`}>
+        {viewMode === "orbit" ? (
+          <header className="df-orbit-toolbar">
+            <h1 className="df-orbit-toolbar-title"><Orbit size={25}/> Lead Orbit</h1>
+            <div className="df-orbit-toolbar-actions">
+              <div className="df-orbit-toolbar-search"><Search size={16}/><input aria-label="Search leads" placeholder="Search leads..." value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} /></div>
+              <button type="button" onClick={()=>setShowSettings(true)} aria-label="Lead source settings" title="Lead source settings"><Settings size={17}/></button>
+              <button type="button" className="df-orbit-add" data-tutorial-id="add-lead-btn" onClick={()=>setShowAddModal(true)}><Plus size={18}/> Add Lead</button>
+              <div className="df-orbit-view-switch" role="group" aria-label="Lead view">
+                <button type="button" className="df-orbit-mode" aria-pressed={true} onClick={()=>{setSelectedStage(null);setActiveFilter(null);}}>Orbit</button>
+                <button type="button" onClick={()=>setViewMode("board")} aria-pressed={false}><Columns3 size={16}/> Board</button>
+              </div>
+            </div>
+          </header>
+        ) : <>
         {/* Breadcrumb Navigation */}
         <div className={`border-b px-6 py-2 ${isDarkMode ? 'bg-[#111111]/80 backdrop-blur-sm border-white/10' : 'bg-white/80 backdrop-blur-sm border-slate-200/50'}`}>
           <Breadcrumb
@@ -260,7 +274,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
               </div>
               <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
                 <div role="group" aria-label="Lead view" className={`flex rounded-xl p-1 ${isDarkMode ? "bg-white/5" : "bg-slate-100"}`}>
-                  <button type="button" aria-pressed={viewMode==="orbit"} onClick={() => setViewMode("orbit")} className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg ${viewMode==="orbit" ? "bg-[#12243b] text-white" : isDarkMode ? "text-white/70" : "text-slate-600"}`}><Orbit size={15}/> Orbit</button>
+                  <button type="button" aria-pressed={viewMode==="orbit"} onClick={() => {setSelectedStage(null);setActiveFilter(null);setViewMode("orbit");}} className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg ${viewMode==="orbit" ? "bg-[#12243b] text-white" : isDarkMode ? "text-white/70" : "text-slate-600"}`}><Orbit size={15}/> Orbit</button>
                   <button type="button" aria-pressed={viewMode==="board"} onClick={() => setViewMode("board")} className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg ${viewMode==="board" ? "bg-[#12243b] text-white" : isDarkMode ? "text-white/70" : "text-slate-600"}`}><Columns3 size={15}/> Board</button>
                 </div>
                 {/* Resolve Mode Toggle — legacy board tools */}
@@ -294,6 +308,8 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
             </div>
           </div>
         </div>
+
+        </>}
 
         {/* Legacy pipeline controls remain available in the board view. */}
         {viewMode === "board" && <><div className={`${isDarkMode ? 'bg-gradient-to-b from-[#111111] to-[#0A0A0A]' : 'bg-gradient-to-b from-white to-slate-50'}`}>
@@ -340,7 +356,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
         </>}
 
         {/* Search Bar */}
-        <div className="max-w-[1600px] mx-auto px-4 md:px-6 py-4">
+        {viewMode === "board" && <div className="max-w-[1600px] mx-auto px-4 md:px-6 py-4">
           <div className="flex items-center gap-4">
             <div className="relative flex-1 max-w-md">
               <Search className={`absolute left-4 top-1/2 transform -translate-y-1/2 h-4 w-4 ${isDarkMode ? 'text-white/40' : 'text-slate-400'}`} />
@@ -384,6 +400,8 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
           </div>
         </div>
 
+        }
+
         {/* Kai Insight Banner */}
         {viewMode === "board" && stats.aging > 0 && (
           <div className="max-w-[1600px] mx-auto px-4 md:px-6 pb-4">
@@ -410,7 +428,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
         )}
 
         {/* Main view: interactive orbit, with the existing Kanban available on demand. */}
-        {leadsError ? <div className="max-w-[1600px] mx-auto px-6 py-12 text-center"><p className="text-foreground">Unable to load your leads. Your roster may not be empty.</p><Button variant="outline" className="mt-3" onClick={() => void refetch()}>Retry loading leads</Button></div> : viewMode === "orbit" ? <div className="max-w-[1600px] mx-auto px-3 md:px-6 pb-8">{isLoading ? <Skeleton className="h-[570px] w-full rounded-2xl"/> : <LeadOrbit leads={orbitLeads} onLeadClick={openLead} onAddLead={() => setShowAddModal(true)}/>}</div> : <div className="max-w-[1600px] mx-auto">
+        {leadsError ? <div className="max-w-[1600px] mx-auto px-6 py-12 text-center"><p className="text-foreground">Unable to load your leads. Your roster may not be empty.</p><Button variant="outline" className="mt-3" onClick={() => void refetch()}>Retry loading leads</Button></div> : viewMode === "orbit" ? <div className="w-full">{isLoading ? <Skeleton className="h-[570px] w-full rounded-2xl"/> : <LeadOrbit leads={orbitLeads} onLeadClick={openLead} onAddLead={() => setShowAddModal(true)}/>}</div> : <div className="max-w-[1600px] mx-auto">
           {isLoading ? (
             <div className="px-6 pb-8">
               <div className="flex gap-4 overflow-x-auto">
@@ -452,7 +470,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
         }
 
         {/* Kai Chat Lead Capture Section */}
-        {!isLoading && leads && (
+        {viewMode === "board" && !isLoading && leads && (
           <KaiLeadCaptureSection
             leads={Object.values(leads).flat()}
             organizationId={orgId}

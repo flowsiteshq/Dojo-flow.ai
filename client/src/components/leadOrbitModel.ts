@@ -7,8 +7,8 @@ export interface OrbitLead {
 export interface OrbitNode {
   lead:OrbitLead; name:string; status:OrbitStatus; radius:number; angle:number; rate:number;
 }
-export const ORBIT_TILT=.69;
-export const ORB_RADIUS=57;
+export const ORBIT_TILT=.57;
+export const ORB_RADIUS=116;
 export const ORBIT_COLORS:Record<OrbitStatus,string>={captured:"#55eda4",engaged:"#ffda68",cold:"#ff5d70"};
 const ENGAGED=new Set(["attempting_contact","contact_made","contacted","intro_scheduled","offer_presented","trial_presented","nurture","engaged"]);
 const CAPTURED=new Set(["enrolled","converted","captured","won"]);
@@ -45,12 +45,12 @@ export function buildOrbit(leads:OrbitLead[]) {
    }
    return {radii,last:radii.length?radii[radii.length-1]:start};
  }
- const captured=allocate("captured",93,31,28,.025);
- const engagedStart=Math.max(166,captured.last+65);
- const engaged=allocate("engaged",engagedStart,41,34,.018);
+ const captured=allocate("captured",223,33,35,.025);
+ const engagedStart=Math.max(280,captured.last+65);
+ const engaged=allocate("engaged",engagedStart,46,40,.018);
  const boundary=Math.max(engaged.last+45,engagedStart+70);
  const cold=allocate("cold",boundary+60,39,33,0);
- const extent=Math.max(350,cold.last+47,boundary+110);
+ const extent=Math.max(470,cold.last+47,boundary+110);
  return {nodes,capturedRings:captured.radii,engagedRings:engaged.radii.length?engaged.radii:[engagedStart,engagedStart+42],boundary,extent,
  counts:{captured:groups.captured.length,engaged:groups.engaged.length,cold:groups.cold.length}};
 }
