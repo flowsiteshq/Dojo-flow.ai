@@ -54,35 +54,35 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
  for(const n of visible){
   const {x,y}=positionNode(n,seconds,cx,cy,scale);
   if(x< -18||x>w+18||y< -18||y>h+18)continue;
-  const color=ORBIT_COLORS[n.status],r=n.lead.id===hoverId?6.5:Math.max(3.7,Math.min(7,5*Math.sqrt(camera.zoom)));
+  const color=ORBIT_COLORS[n.status],r=n.lead.id===hoverId?4:Math.max(1.9,Math.min(4.2,2.7*Math.sqrt(camera.zoom)));
   const focused=n.lead.id===hoverId;
   const satellites:NonNullable<Hit["satellites"]>=[];
   if(assets.showEngagements!==false&&n.engagements.length){
    const types=satelliteTypes(n.engagements,focused||camera.zoom>=3?14:camera.zoom>=1.65?8:4);
    const rings=types.length>8?2:1;
-   const orbitRadius=r+Math.min(22,8+camera.zoom*2.5)+(focused?3:0);
+   const orbitRadius=r+Math.min(17,5.8+camera.zoom*1.9)+(focused?2:0);
    const tilt=.72,phase=n.lead.id*2.39996;
    for(let j=0;j<rings;j++){
-    const rr=orbitRadius+j*10;
-    ctx.strokeStyle=focused?"#d5edf58c":"#afcde334";ctx.lineWidth=.7;ctx.beginPath();
+    const rr=orbitRadius+j*7;
+    ctx.strokeStyle=focused?"#d5edf57f":"#afcde32b";ctx.lineWidth=.55;ctx.beginPath();
     ctx.ellipse(x,y,rr,rr*tilt,phase*.5,0,Math.PI*2);ctx.stroke();
     const group=types.slice(j*8,j*8+8);
     for(let k=0;k<group.length;k++){
      const type=group[k],theta=phase+k*Math.PI*2/group.length+seconds*(j?-.8:1.05);
      const dx=Math.cos(theta)*rr,dy=Math.sin(theta)*rr*tilt,rotation=phase*.5;
      const sx=x+dx*Math.cos(rotation)-dy*Math.sin(rotation),sy=y+dx*Math.sin(rotation)+dy*Math.cos(rotation);
-     const sr=focused?3.2:Math.min(3,1.65+camera.zoom*.34),signal=ENGAGEMENT_META[type].color;
-     ctx.fillStyle=signal;ctx.shadowColor=signal;ctx.shadowBlur=focused?12:6;
+     const sr=focused?1.7:Math.min(1.7,.72+camera.zoom*.22),signal=ENGAGEMENT_META[type].color;
+     ctx.fillStyle=signal;ctx.shadowColor=signal;ctx.shadowBlur=focused?6:3;
      ctx.beginPath();ctx.arc(sx,sy,sr,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
-     ctx.fillStyle="#ffffffc9";ctx.beginPath();ctx.arc(sx,sy,Math.max(.6,sr*.34),0,Math.PI*2);ctx.fill();
+     ctx.fillStyle="#ffffffc9";ctx.beginPath();ctx.arc(sx,sy,Math.max(.28,sr*.29),0,Math.PI*2);ctx.fill();
      satellites.push({x:sx,y:sy,r:sr,type});
     }
    }
   }
-  ctx.shadowColor=color;ctx.shadowBlur=n.lead.id===hoverId?26:16;
+  ctx.shadowColor=color;ctx.shadowBlur=n.lead.id===hoverId?13:7;
   ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
-  ctx.strokeStyle="#fff8";ctx.lineWidth=1;ctx.stroke();ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(x,y,Math.max(1,r*.25),0,Math.PI*2);ctx.fill();
-  if(n.lead.id===hoverId){ctx.strokeStyle=color;ctx.lineWidth=1;ctx.beginPath();ctx.arc(x,y,r+5,0,Math.PI*2);ctx.stroke();}
+  ctx.strokeStyle="#fff8";ctx.lineWidth=.65;ctx.stroke();ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(x,y,Math.max(.5,r*.23),0,Math.PI*2);ctx.fill();
+  if(n.lead.id===hoverId){ctx.strokeStyle=color;ctx.lineWidth=1;ctx.beginPath();ctx.arc(x,y,r+3,0,Math.PI*2);ctx.stroke();}
   hits.push({node:n,x,y,r,satellites});
  }
  const occupied:{x:number;y:number;w:number;h:number}[]=[{x:cx-radius-5,y:cy-radius-5,w:2*radius+10,h:2*radius+10}];
@@ -94,7 +94,7 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
   ctx.font=`${hover?"600":"500"} ${hover?14:12}px system-ui`;ctx.textAlign="left";ctx.textBaseline="middle";
   const name=hit.node.name.length>36?hit.node.name.slice(0,34)+"…":hit.node.name;
   const tw=ctx.measureText(name).width+14,th=hover?25:21;
-  const offset=hit.r+(hover&&hit.satellites?.length?17:5);
+  const offset=hit.r+(hover&&hit.satellites?.length?13:5);
   const candidates=[{x:hit.x+offset,y:hit.y-th/2,w:tw,h:th},{x:hit.x-tw-offset,y:hit.y-th/2,w:tw,h:th},{x:hit.x-tw/2,y:hit.y+offset,w:tw,h:th}];
   const valid=(b:typeof candidates[0])=>b.x>=3&&b.y>=3&&b.x+b.w<=w-3&&b.y+b.h<=h-3;
   let box=candidates.find(b=>valid(b)&&!occupied.some(o=>hitOverlap(b,o))&&!hits.some(p=>p!==hit&&p.x>b.x-3&&p.x<b.x+b.w+3&&p.y>b.y-3&&p.y<b.y+b.h+3));
