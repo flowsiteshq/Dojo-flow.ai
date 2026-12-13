@@ -1,11 +1,20 @@
 export type OrbitStatus = "captured" | "engaged" | "cold";
+export const ENGAGEMENT_TYPES = ["call","sms","email","meeting","note","task","status_change"] as const;
+export type EngagementType = typeof ENGAGEMENT_TYPES[number];
+export type EngagementCount = {type:EngagementType;count:number};
+export const ENGAGEMENT_META: Record<EngagementType,{label:string;color:string}> = {
+ call:{label:"Phone call",color:"#72baff"},sms:{label:"SMS",color:"#7ce8eb"},
+ email:{label:"Email",color:"#c29bff"},meeting:{label:"Meeting",color:"#ff92cb"},
+ note:{label:"Note",color:"#ffc79a"},task:{label:"Task",color:"#82eac1"},
+ status_change:{label:"Status change",color:"#c2d1e8"}
+};
 export interface OrbitLead {
   id:number; first_name?:string|null; last_name?:string|null; status?:string;
   email?:string|null; phone?:string|null; source?:string|null; created_at?:string|Date|null;
-  updated_at?:string|Date|null; pipeline_value?:number|null; [key:string]:unknown;
+  updated_at?:string|Date|null; pipeline_value?:number|null; notes?:string|null; engagementCounts?: EngagementCount[]; [key:string]:unknown;
 }
 export interface OrbitNode {
-  lead:OrbitLead; name:string; status:OrbitStatus; radius:number; angle:number; rate:number;
+  lead:OrbitLead; name:string; status:OrbitStatus; radius:number; angle:number; rate:number; engagements:EngagementCount[]; demoEngagements:boolean;
 }
 export const ORBIT_TILT=.57;
 export const ORB_RADIUS=116;
@@ -21,6 +30,27 @@ export function leadName(lead:OrbitLead):string {
 }
 export function stageName(status?:string):string {
  return (status||"unclassified").replace(/_/g," ").replace(/\b\w/g,c=>c.toUpperCase());
+}
+// Only the explicitly labeled fictional test batch gets simulated visual activity.
+export function engagementProfile(lead:OrbitLead):{engagements:EngagementCount[];demoEngagements:boolean} {
+ const actual=ENGAGEMENT_TYPES.map(type=>({type,count:(lead.engagementCounts||[]).filter(a=>a.type===type).reduce((n,a)=>n+Math.max(0,Math.floor(Number(a.count)||0)),0)})).filter(a=>a.count>0);
+ if(actual.length)return {engagements:actual,demoEngagements:false};
+ if(lead.source!=="Fictitious - Lead Orbit Test"||!lead.notes?.startsWith("DF_ORBIT_TEST_"))return {engagements:[],demoEngagements:false};
+ const status=getOrbitStatus(lead.status),id=lead.id;
+ if(lead.status==="new_lead")return {engagements:[],demoEngagements:false};
+ const count=status==="captured"?5+id%4:status==="engaged"?2+id%5:1+id%2;
+ const types:EngagementType[]=["call","sms","email","meeting","note","task"];
+ const available=status==="captured"?types:status==="engaged"?types.slice(0,5):types.slice(0,3);
+ const buckets=new Map<EngagementType,number>();
+ for(let i=0;i<count;i++){const type=available[(id+i*5+i%2)%available.length];buckets.set(type,(buckets.get(type)||0)+1);}
+ return {engagements:[...buckets].map(([type,count])=>({type,count})),demoEngagements:true};
+}
+export function satelliteTypes(engagements:EngagementCount[],limit:number):EngagementType[] {
+ const remaining=engagements.map(e=>({...e})),result:EngagementType[]=[];
+ while(result.length<limit&&remaining.some(e=>e.count>0)){
+  for(const e of remaining)if(e.count>0&&result.length<limit){result.push(e.type);e.count--;}
+ }
+ return result;
 }
 export function buildOrbit(leads:OrbitLead[]) {
  const groups:Record<OrbitStatus,OrbitLead[]>={captured:[],engaged:[],cold:[]};
@@ -39,7 +69,7 @@ export function buildOrbit(leads:OrbitLead[]) {
      for(let j=0;j<count;j++){
        const l=list[index+j];
        const angle=(j/count)*Math.PI*2+ring*.43+(.16*(l.id%7)/7);
-       nodes.push({lead:l,name:leadName(l),status:group,radius,angle,rate:rate*(ring%2===0?1:-.75)});
+       nodes.push({lead:l,name:leadName(l),status:group,radius,angle,rate:rate*(ring%2===0?1:-.75),...engagementProfile(l)});
      }
      index+=count;ring++;radius+=gap;
    }

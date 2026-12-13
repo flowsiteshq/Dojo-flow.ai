@@ -53,3 +53,21 @@
 .df-orbit button:focus-visible,.df-orbit-toolbar button:focus-visible,.df-orbit-toolbar input:focus-visible,.df-orbit-canvas:focus-visible{outline:2px solid #5ef2b5;outline-offset:2px;}
 @media(max-width:1023px){.df-orbit-roster{position:relative;inset:auto;width:auto;margin:0 12px 15px;max-height:380px;}.df-orbit--roster .df-orbit-controls{right:12px}.df-orbit-legend{top:12px;left:12px;width:176px;padding:6px}.df-orbit-legend button{padding:6px;gap:6px}.df-orbit-legend b{font-size:16px}.df-orbit-status{font-size:12px}.df-orbit-status small{display:none}.df-orbit-guide{bottom:12px;left:12px;font-size:10px;max-width:95%}.df-orbit-controls{bottom:37px;right:12px}.df-orbit-canvas{height:clamp(480px,65vh,720px)}.df-orbit-toolbar{padding:10px 12px}.df-orbit-toolbar-actions{flex:1;justify-content:flex-end;}.df-orbit-toolbar-search input{width:100%;}}
 @media(max-width:550px){.df-orbit-toolbar-title{font-size:18px}.df-orbit-toolbar-actions{width:100%;justify-content:flex-start}.df-orbit-toolbar-search{min-width:100%;}.df-orbit-canvas{height:480px}.df-orbit-legend{width:155px}.df-orbit-legend button{padding:5px}.df-orbit-controls button{min-width:31px;padding:6px 7px}.df-orbit-guide{font-size:10px}.df-orbit-hover{bottom:85px;left:12px}.df-orbit-empty{bottom:22%}}
+
+/* Mini-orbits: compact channel key, with a toggle for dense galaxies. */
+.df-orbit-engagement-legend{margin-top:7px;padding-top:7px;border-top:1px solid #85a9b43a;}
+.df-orbit-legend .df-orbit-engagement-toggle{padding:5px 5px 7px;font-size:11px;font-weight:650;gap:6px;white-space:nowrap;}
+.df-orbit-engagement-toggle svg{color:#8fd9ed}
+.df-orbit-engagement-toggle i{width:24px;height:13px;border-radius:12px;margin-left:auto;flex-shrink:0;position:relative;background:#39505c}
+.df-orbit-engagement-toggle i:after{content:"";position:absolute;top:2px;left:2px;width:9px;height:9px;border-radius:50%;background:#d0e7eb;transition:transform .2s}
+.df-orbit-engagement-toggle .df-orbit-switch-on{background:#177d68}
+.df-orbit-engagement-toggle .df-orbit-switch-on:after{transform:translateX(11px);background:#9cffd6}
+.df-orbit-engagement-key{display:grid;grid-template-columns:1fr 1fr;gap:7px 4px;padding:4px 5px;}
+.df-orbit-engagement-key>span{display:flex;align-items:center;gap:5px;font-size:10px;white-space:nowrap}
+.df-orbit-engagement-key>span>svg{filter:drop-shadow(0 0 4px currentColor);flex-shrink:0}
+.df-orbit-demo-label{display:block!important;font-size:9px!important;color:#b8cbd2!important;padding:5px 5px 0;line-height:1.2}
+.df-orbit-engagement-detail{display:flex;flex-direction:column;gap:5px;border-top:1px solid #8fb5bf42;margin-top:8px;padding-top:8px;min-width:175px;font-size:11px}
+.df-orbit-engagement-detail>b{color:#d8ebf3;font-size:11px;margin-bottom:3px}
+.df-orbit-engagement-detail>span{display:flex;gap:6px;align-items:center}
+.df-orbit-engagement-detail>span>strong{margin-left:auto;color:#eafbff}
+@media(max-width:1023px){.df-orbit-engagement-key{grid-template-columns:1fr 1fr;gap:5px 2px;padding:3px 2px}.df-orbit-engagement-key>span{font-size:8px;gap:3px}.df-orbit-engagement-key>span>svg{width:10px;height:10px}.df-orbit-legend .df-orbit-engagement-toggle{font-size:10px;padding:3px 1px;gap:3px}.df-orbit-engagement-toggle svg{width:12px}.df-orbit-demo-label{font-size:8px!important;padding:4px 2px 0}}

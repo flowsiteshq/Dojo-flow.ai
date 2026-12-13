@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Crosshair, Minus, Plus, Pause, Play, Orbit, ArrowUpRight, Users, Move } from "lucide-react";
-import { buildOrbit, clampZoom, getOrbitStatus, leadName, ORBIT_COLORS, stageName, type OrbitLead, type OrbitStatus } from "./leadOrbitModel";
+import { Crosshair, Minus, Plus, Pause, Play, Orbit, ArrowUpRight, Users, Move, Phone, MessageSquare, Mail, Calendar, FileText, CheckSquare, ArrowRight } from "lucide-react";
+import { buildOrbit, clampZoom, getOrbitStatus, leadName, ORBIT_COLORS, ENGAGEMENT_TYPES, ENGAGEMENT_META, stageName, type OrbitLead, type OrbitStatus } from "./leadOrbitModel";
 import { drawOrbit, type Camera, type Hit, type OrbitAssets } from "./leadOrbitScene";
 import "./LeadOrbitPremium.css";
 
@@ -9,14 +9,16 @@ const GROUPS:{id:OrbitStatus;label:string;description:string}[]=[
  {id:"engaged",label:"Engaged",description:"In contact or follow-up"},
  {id:"cold",label:"Cold / new",description:"Uncontacted or lost"},
 ];
+const ENGAGEMENT_ICONS = {call:Phone,sms:MessageSquare,email:Mail,meeting:Calendar,note:FileText,task:CheckSquare,status_change:ArrowRight};
 type Point={x:number;y:number};
-export default function LeadOrbit({leads,onLeadClick,onAddLead}:{leads:OrbitLead[];onLeadClick:(lead:OrbitLead)=>void;onAddLead:()=>void}) {
+export default function LeadOrbit({leads,onLeadClick,onAddLead,activityUnavailable=false}:{leads:OrbitLead[];activityUnavailable?:boolean;onLeadClick:(lead:OrbitLead)=>void;onAddLead:()=>void}) {
  const model=useMemo(()=>buildOrbit(leads),[leads]);
  const [filter,setFilter]=useState<OrbitStatus|"all">("all");
  const [zoom,setZoom]=useState(1);
  const [paused,setPaused]=useState(()=>typeof window!=="undefined"&&window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
  const [hovered,setHovered]=useState<number|null>(null);
  const [showRoster,setShowRoster]=useState(true);
+ const [showEngagements,setShowEngagements]=useState(true);
  const canvas=useRef<HTMLCanvasElement>(null);
  const camera=useRef<Camera>({zoom:1,panX:0,panY:0});
  const time=useRef(0);
@@ -25,8 +27,8 @@ export default function LeadOrbit({leads,onLeadClick,onAddLead}:{leads:OrbitLead
  const hover=useRef<number|null>(null);
  const pointers=useRef(new Map<number,Point>());
  const drag=useRef({distance:0,pinch:false});
- const latest=useRef({model,filter,paused,showRoster});
- latest.current={model,filter,paused,showRoster};
+ const latest=useRef({model,filter,paused,showRoster,showEngagements});
+ latest.current={model,filter,paused,showRoster,showEngagements};
  const frameRef=useRef(0);
  const setHover=(id:number|null)=>{if(hover.current!==id){hover.current=id;setHovered(id);}};
  const changeZoom=useCallback((factor:number,anchor?:Point)=>{
@@ -66,7 +68,8 @@ export default function LeadOrbit({leads,onLeadClick,onAddLead}:{leads:OrbitLead
    if(!l.paused&&pointers.current.size===0&&hover.current===null)time.current+=dt;
    const c=camera.current;
    assets.rightInset=l.showRoster&&w>=1024?250:0;
-   const signature=[w,h,c.zoom,c.panX,c.panY,time.current,hover.current,l.filter,assets.rightInset,assetVersion].join(":");
+   assets.showEngagements=l.showEngagements;
+   const signature=[w,h,c.zoom,c.panX,c.panY,time.current,hover.current,l.filter,l.showEngagements,assets.rightInset,assetVersion].join(":");
    if(w>0&&h>0&&(signature!==previousSignature||l.model!==previousModel)){
     const drawn=drawOrbit(ctx,w,h,l.model,c,time.current,hover.current,l.filter,assets);hits.current=drawn.hits;orb.current=drawn.orb;previousSignature=signature;previousModel=l.model;
    }
@@ -79,7 +82,12 @@ export default function LeadOrbit({leads,onLeadClick,onAddLead}:{leads:OrbitLead
   return()=>{active=false;nebula.onload=null;sun.onload=null;cancelAnimationFrame(frameRef.current);observer?.disconnect();window.removeEventListener("resize",resize);el.removeEventListener("wheel",wheel);media?.removeEventListener?.("change",motion);};
  },[changeZoom]);
  const point=(e:React.PointerEvent<HTMLCanvasElement>):Point=>{const r=e.currentTarget.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};};
- const findHit=(p:Point)=>[...hits.current].reverse().find(h=>Math.hypot(h.x-p.x,h.y-p.y)<Math.max(12,h.r+5)||(h.label&&p.x>=h.label.x&&p.x<=h.label.x+h.label.w&&p.y>=h.label.y&&p.y<=h.label.y+h.label.h));
+ const findHit=(p:Point)=>{
+   const ordered=[...hits.current].reverse();
+   return ordered.find(h=>Math.hypot(h.x-p.x,h.y-p.y)<h.r+3||(h.label&&p.x>=h.label.x&&p.x<=h.label.x+h.label.w&&p.y>=h.label.y&&p.y<=h.label.y+h.label.h))
+     ||ordered.find(h=>h.satellites?.some(m=>Math.hypot(m.x-p.x,m.y-p.y)<m.r+4))
+     ||ordered.find(h=>Math.hypot(h.x-p.x,h.y-p.y)<12);
+ };
  const onDown=(e:React.PointerEvent<HTMLCanvasElement>)=>{
    if(e.pointerType==="mouse"&&e.button!==0)return;
    if(!pointers.current.size)drag.current={distance:0,pinch:false};
@@ -110,6 +118,13 @@ export default function LeadOrbit({leads,onLeadClick,onAddLead}:{leads:OrbitLead
    <div className="df-orbit-legend df-orbit-glass">
     <button type="button" className="df-orbit-legend-title" onClick={()=>setFilter("all")} aria-pressed={filter==="all"}><Orbit size={19}/><span>All leads</span><b>{model.nodes.length}</b></button>
     {GROUPS.map(g=><button key={g.id} type="button" title={g.description} aria-pressed={filter===g.id} onClick={()=>setFilter(f=>f===g.id?"all":g.id)} className={`df-orbit-status ${filter===g.id?"df-orbit-status-active":""}`} style={{"--signal":ORBIT_COLORS[g.id]} as React.CSSProperties}><span className="df-orbit-dot"/><span>{g.label}<small>{g.description}</small></span><b>{model.counts[g.id]}</b></button>)}
+    <div className="df-orbit-engagement-legend">
+     <button type="button" aria-pressed={showEngagements} onClick={()=>setShowEngagements(v=>!v)} className="df-orbit-engagement-toggle"><Orbit size={15}/><span>Engagement moons</span><i className={showEngagements?"df-orbit-switch-on":"df-orbit-switch-off"}/></button>
+     {showEngagements&&<><div className="df-orbit-engagement-key">{ENGAGEMENT_TYPES.map(type=>{const Icon=ENGAGEMENT_ICONS[type];const meta=ENGAGEMENT_META[type];return <span key={type} title={meta.label} style={{color:meta.color}}><Icon size={12}/><span>{meta.label}</span></span>})}</div>
+      {model.nodes.some(n=>n.demoEngagements)&&<small className="df-orbit-demo-label">Sample moons on fictional leads</small>}
+      {activityUnavailable&&<small className="df-orbit-demo-label">Live activity unavailable</small>}
+     </>}
+    </div>
    </div>
    <div className="df-orbit-controls df-orbit-glass" role="group" aria-label="Orbit controls">
      <button type="button" onClick={()=>changeZoom(.8)} aria-label="Zoom out"><Minus size={17}/></button>
@@ -119,13 +134,13 @@ export default function LeadOrbit({leads,onLeadClick,onAddLead}:{leads:OrbitLead
      <button type="button" onClick={()=>setShowRoster(v=>!v)} title={showRoster?"Hide roster":"Show roster"} aria-label={showRoster?"Hide roster":"Show roster"} aria-pressed={showRoster}><Users size={17}/></button>
    </div>
    {!model.nodes.length&&<div className="df-orbit-empty df-orbit-glass"><strong>No leads to display</strong><p>Add a lead or adjust your search.</p><button onClick={onAddLead}><Plus size={15}/> Add Lead</button></div>}
-   {active&&<div className="df-orbit-hover df-orbit-glass"><strong style={{color:ORBIT_COLORS[active.status]}}>{active.name}</strong><small>{stageName(active.lead.status)}{active.lead.source?` · ${active.lead.source}`:""}</small></div>}
-   <div className="df-orbit-guide"><Move size={13}/> Drag to navigate · Scroll or pinch to zoom · Click any particle</div>
+   {active&&<div className="df-orbit-hover df-orbit-glass"><strong style={{color:ORBIT_COLORS[active.status]}}>{active.name}</strong><small>{stageName(active.lead.status)}{active.lead.source? ` · ${active.lead.source}`:""}</small>{showEngagements&&<div className="df-orbit-engagement-detail"><b>{active.engagements.reduce((total,e)=>total+e.count,0)} {active.demoEngagements?"sample engagements":"logged engagements"}</b>{active.engagements.map(e=>{const Icon=ENGAGEMENT_ICONS[e.type];return <span key={e.type} style={{color:ENGAGEMENT_META[e.type].color}}><Icon size={13}/>{ENGAGEMENT_META[e.type].label}<strong>{e.count}</strong></span>})}</div>}</div>}
+   <div className="df-orbit-guide"><Move size={13}/> Drag to navigate · Scroll or pinch to zoom · Click a lead or moon</div>
   </div>
   {showRoster&&<aside className="df-orbit-roster df-orbit-glass">
    <div className="df-orbit-roster-heading"><div><strong>Lead roster</strong><small>{visibleNodes.length} active signals</small></div><button type="button" aria-label="Hide roster" onClick={()=>setShowRoster(false)}><Users size={17}/></button></div>
    <div className="df-orbit-roster-list">
-    {visibleNodes.map(n=><button key={n.lead.id} type="button" onMouseEnter={()=>setHover(n.lead.id)} onMouseLeave={()=>setHover(null)} onFocus={()=>setHover(n.lead.id)} onBlur={()=>setHover(null)} onClick={()=>onLeadClick(n.lead)} className={`df-orbit-roster-item ${hovered===n.lead.id?"df-orbit-roster-active":""}`} style={{"--signal":ORBIT_COLORS[n.status]} as React.CSSProperties}><span className="df-orbit-dot"/><span className="df-orbit-roster-name"><strong>{leadName(n.lead)}</strong><small>{stageName(n.lead.status)}</small></span><ArrowUpRight size={14}/></button>)}
+    {visibleNodes.map(n=><button key={n.lead.id} type="button" onMouseEnter={()=>setHover(n.lead.id)} onMouseLeave={()=>setHover(null)} onFocus={()=>setHover(n.lead.id)} onBlur={()=>setHover(null)} onClick={()=>onLeadClick(n.lead)} className={`df-orbit-roster-item ${hovered===n.lead.id?"df-orbit-roster-active":""}`} style={{"--signal":ORBIT_COLORS[n.status]} as React.CSSProperties}><span className="df-orbit-dot"/><span className="df-orbit-roster-name"><strong>{leadName(n.lead)}</strong><small>{stageName(n.lead.status)}{showEngagements&&n.engagements.length>0?` · ${n.engagements.reduce((sum,e)=>sum+e.count,0)} ${n.demoEngagements?"sample":"engagements"}`:""}</small></span><ArrowUpRight size={14}/></button>)}
     {!visibleNodes.length&&<p className="df-orbit-roster-empty">No leads in this part of the orbit.</p>}
    </div>
   </aside>}

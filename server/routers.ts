@@ -1418,6 +1418,23 @@ export const appRouter = router({
   }),
 
   leads: router({
+    // Aggregate timeline activity only for leads belonging to the active tenant.
+    getOrbitEngagements: protectedProcedure
+      .input(z.void())
+      .query(async ({ ctx }) => {
+        const orgId = ctx.currentOrganizationId;
+        if (!orgId) return [];
+        const { getDb } = await import("./db");
+        const { leads, leadActivities } = await import("../drizzle/schema");
+        const { eq, count } = await import("drizzle-orm");
+        const db = await getDb();
+        if (!db) throw new Error("Database not available");
+        return db.select({ leadId: leadActivities.leadId, type: leadActivities.type, count: count() })
+          .from(leadActivities)
+          .innerJoin(leads, eq(leadActivities.leadId, leads.id))
+          .where(eq(leads.organizationId, orgId))
+          .groupBy(leadActivities.leadId, leadActivities.type);
+      }),
     getByStatus: protectedProcedure
       .input(z.void())
       .query(async ({ ctx, input }) => {

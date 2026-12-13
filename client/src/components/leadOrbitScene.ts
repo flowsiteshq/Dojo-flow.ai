@@ -1,8 +1,8 @@
-import { buildOrbit, ORBIT_COLORS, ORBIT_TILT, ORB_RADIUS, positionNode, type OrbitNode, type OrbitStatus } from "./leadOrbitModel";
+import { buildOrbit, ORBIT_COLORS, ORBIT_TILT, ORB_RADIUS, positionNode, satelliteTypes, ENGAGEMENT_META, type EngagementType, type OrbitNode, type OrbitStatus } from "./leadOrbitModel";
 export type OrbitModel=ReturnType<typeof buildOrbit>;
 export type Camera={zoom:number;panX:number;panY:number};
-export type OrbitAssets={nebula?:CanvasImageSource;sun?:CanvasImageSource;rightInset?:number};
-export type Hit={node:OrbitNode,x:number,y:number,r:number,label?:{x:number;y:number;w:number;h:number}};
+export type OrbitAssets={nebula?:CanvasImageSource;sun?:CanvasImageSource;rightInset?:number;showEngagements?:boolean};
+export type Hit={node:OrbitNode,x:number,y:number,r:number,satellites?:{x:number;y:number;r:number;type:EngagementType}[],label?:{x:number;y:number;w:number;h:number}};
 const hash=(n:number)=>{const x=Math.sin(n*127.1+311.7)*43758.5453;return x-Math.floor(x)};
 export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:OrbitModel,camera:Camera,seconds:number,hoverId:number|null,filter:OrbitStatus|"all",assets:OrbitAssets={}): {hits:Hit[],orb:{x:number;y:number;r:number},labels:number} {
  const viewWidth=w-(assets.rightInset||0);
@@ -47,7 +47,7 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
  ctx.textAlign="center";ctx.textBaseline="middle";ctx.font=`800 ${Math.max(24,Math.min(88,radius*.67))}px system-ui`;
  ctx.fillStyle="#f2fff7";ctx.shadowColor="#00341c";ctx.shadowBlur=5;ctx.fillText(String(model.counts.captured),cx,cy+radius*.16);
  ctx.shadowBlur=0;ctx.font=`700 ${Math.max(9,Math.min(21,radius*.20))}px system-ui`;ctx.fillStyle="#ecfff3";ctx.shadowColor="#00341c";ctx.shadowBlur=5;ctx.fillText("CAPTURED",cx,cy-radius*.34);ctx.shadowBlur=0;
- // Each record generates exactly one point. At high density, place as many
+ // Each record generates one main lead particle with smaller activity satellites. At high density, place as many
  // names as can fit; zooming, search, filtering or hovering reveals the rest.
  const visible=model.nodes.filter(n=>filter==="all"||n.status===filter);
  const hits:Hit[]=[];
@@ -55,11 +55,35 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
   const {x,y}=positionNode(n,seconds,cx,cy,scale);
   if(x< -18||x>w+18||y< -18||y>h+18)continue;
   const color=ORBIT_COLORS[n.status],r=n.lead.id===hoverId?6.5:Math.max(3.7,Math.min(7,5*Math.sqrt(camera.zoom)));
+  const focused=n.lead.id===hoverId;
+  const satellites:NonNullable<Hit["satellites"]>=[];
+  if(assets.showEngagements!==false&&n.engagements.length){
+   const types=satelliteTypes(n.engagements,focused||camera.zoom>=3?14:camera.zoom>=1.65?8:4);
+   const rings=types.length>8?2:1;
+   const orbitRadius=r+Math.min(22,8+camera.zoom*2.5)+(focused?3:0);
+   const tilt=.72,phase=n.lead.id*2.39996;
+   for(let j=0;j<rings;j++){
+    const rr=orbitRadius+j*10;
+    ctx.strokeStyle=focused?"#d5edf58c":"#afcde334";ctx.lineWidth=.7;ctx.beginPath();
+    ctx.ellipse(x,y,rr,rr*tilt,phase*.5,0,Math.PI*2);ctx.stroke();
+    const group=types.slice(j*8,j*8+8);
+    for(let k=0;k<group.length;k++){
+     const type=group[k],theta=phase+k*Math.PI*2/group.length+seconds*(j?-.8:1.05);
+     const dx=Math.cos(theta)*rr,dy=Math.sin(theta)*rr*tilt,rotation=phase*.5;
+     const sx=x+dx*Math.cos(rotation)-dy*Math.sin(rotation),sy=y+dx*Math.sin(rotation)+dy*Math.cos(rotation);
+     const sr=focused?3.2:Math.min(3,1.65+camera.zoom*.34),signal=ENGAGEMENT_META[type].color;
+     ctx.fillStyle=signal;ctx.shadowColor=signal;ctx.shadowBlur=focused?12:6;
+     ctx.beginPath();ctx.arc(sx,sy,sr,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
+     ctx.fillStyle="#ffffffc9";ctx.beginPath();ctx.arc(sx,sy,Math.max(.6,sr*.34),0,Math.PI*2);ctx.fill();
+     satellites.push({x:sx,y:sy,r:sr,type});
+    }
+   }
+  }
   ctx.shadowColor=color;ctx.shadowBlur=n.lead.id===hoverId?26:16;
   ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
   ctx.strokeStyle="#fff8";ctx.lineWidth=1;ctx.stroke();ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(x,y,Math.max(1,r*.25),0,Math.PI*2);ctx.fill();
   if(n.lead.id===hoverId){ctx.strokeStyle=color;ctx.lineWidth=1;ctx.beginPath();ctx.arc(x,y,r+5,0,Math.PI*2);ctx.stroke();}
-  hits.push({node:n,x,y,r});
+  hits.push({node:n,x,y,r,satellites});
  }
  const occupied:{x:number;y:number;w:number;h:number}[]=[{x:cx-radius-5,y:cy-radius-5,w:2*radius+10,h:2*radius+10}];
  const hitOverlap=(a:{x:number;y:number;w:number;h:number},b:{x:number;y:number;w:number;h:number})=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
@@ -70,7 +94,8 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
   ctx.font=`${hover?"600":"500"} ${hover?14:12}px system-ui`;ctx.textAlign="left";ctx.textBaseline="middle";
   const name=hit.node.name.length>36?hit.node.name.slice(0,34)+"…":hit.node.name;
   const tw=ctx.measureText(name).width+14,th=hover?25:21;
-  const candidates=[{x:hit.x+hit.r+5,y:hit.y-th/2,w:tw,h:th},{x:hit.x-tw-hit.r-5,y:hit.y-th/2,w:tw,h:th},{x:hit.x-tw/2,y:hit.y+hit.r+5,w:tw,h:th}];
+  const offset=hit.r+(hover&&hit.satellites?.length?17:5);
+  const candidates=[{x:hit.x+offset,y:hit.y-th/2,w:tw,h:th},{x:hit.x-tw-offset,y:hit.y-th/2,w:tw,h:th},{x:hit.x-tw/2,y:hit.y+offset,w:tw,h:th}];
   const valid=(b:typeof candidates[0])=>b.x>=3&&b.y>=3&&b.x+b.w<=w-3&&b.y+b.h<=h-3;
   let box=candidates.find(b=>valid(b)&&!occupied.some(o=>hitOverlap(b,o))&&!hits.some(p=>p!==hit&&p.x>b.x-3&&p.x<b.x+b.w+3&&p.y>b.y-3&&p.y<b.y+b.h+3));
   if(hover&&!box)box=candidates.find(valid);

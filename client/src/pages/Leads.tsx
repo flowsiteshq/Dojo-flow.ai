@@ -8,7 +8,7 @@ import PipelineCommandBar from '@/components/PipelineCommandBar';
 import KanbanBoard from '@/components/KanbanBoard';
 import LeadDrawer from '@/components/LeadDrawer'
 import LeadOrbit from '@/components/LeadOrbit'
-import { type OrbitLead } from '@/components/leadOrbitModel'
+import { type OrbitLead, type EngagementCount } from '@/components/leadOrbitModel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -85,6 +85,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
 
   // tRPC queries and mutations
   const { data: leads, isLoading, error: leadsError, refetch } = trpc.leads.getByStatus.useQuery()
+  const orbitActivity = trpc.leads.getOrbitEngagements.useQuery(undefined, { enabled: viewMode === "orbit", refetchInterval: 30000 })
   const createLead = trpc.leads.create.useMutation({
     onSuccess: () => {
       refetch()
@@ -190,7 +191,15 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
     return result;
   }, [leads, searchQuery, selectedStage, activeFilter]);
 
-  const orbitLeads = useMemo(() => Object.values(filteredLeads).flat(), [filteredLeads]);
+  const orbitLeads = useMemo(() => {
+    const activityByLead = new Map<number, EngagementCount[]>();
+    for (const row of orbitActivity.data || []) {
+      const counts = activityByLead.get(row.leadId) || [];
+      counts.push({type:row.type,count:Number(row.count)});
+      activityByLead.set(row.leadId,counts);
+    }
+    return Object.values(filteredLeads).flat().map(lead=>({...lead,engagementCounts:activityByLead.get(lead.id)||[]}));
+  }, [filteredLeads,orbitActivity.data]);
   const openLead = (lead: any) => {
     setSelectedLead(lead);
     setIsDrawerOpen(true);
@@ -428,7 +437,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
         )}
 
         {/* Main view: interactive orbit, with the existing Kanban available on demand. */}
-        {leadsError ? <div className="max-w-[1600px] mx-auto px-6 py-12 text-center"><p className="text-foreground">Unable to load your leads. Your roster may not be empty.</p><Button variant="outline" className="mt-3" onClick={() => void refetch()}>Retry loading leads</Button></div> : viewMode === "orbit" ? <div className="w-full">{isLoading ? <Skeleton className="h-[570px] w-full rounded-2xl"/> : <LeadOrbit leads={orbitLeads} onLeadClick={openLead} onAddLead={() => setShowAddModal(true)}/>}</div> : <div className="max-w-[1600px] mx-auto">
+        {leadsError ? <div className="max-w-[1600px] mx-auto px-6 py-12 text-center"><p className="text-foreground">Unable to load your leads. Your roster may not be empty.</p><Button variant="outline" className="mt-3" onClick={() => void refetch()}>Retry loading leads</Button></div> : viewMode === "orbit" ? <div className="w-full">{isLoading ? <Skeleton className="h-[570px] w-full rounded-2xl"/> : <LeadOrbit leads={orbitLeads} activityUnavailable={orbitActivity.isError} onLeadClick={openLead} onAddLead={() => setShowAddModal(true)}/>}</div> : <div className="max-w-[1600px] mx-auto">
           {isLoading ? (
             <div className="px-6 pb-8">
               <div className="flex gap-4 overflow-x-auto">
@@ -483,6 +492,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
           lead={selectedLead}
           isOpen={isDrawerOpen}
           onClose={() => {
+            void orbitActivity.refetch();
             setIsDrawerOpen(false)
             setSelectedLead(null)
           }}
