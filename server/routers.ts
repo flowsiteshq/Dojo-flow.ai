@@ -2150,20 +2150,20 @@ export const appRouter = router({
         return { success: true, geocoded: hasAddressUpdate };
       }),
     
-    delete: publicProcedure
-      .input(z.object({
-        id: z.number(),
-      }))
-      .mutation(async ({ input }) => {
+    delete: protectedProcedure
+      .input(z.object({ id: z.number() }))
+      .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { students } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
+        const { eq, and } = await import("drizzle-orm");
         const db = await getDb();
+        const orgId=ctx.currentOrganizationId;
         if (!db) throw new Error('Database not available');
-        
-        await db.delete(students).where(eq(students.id, input.id));
-        
+        if (!orgId) throw new Error('No organization context');
+        const condition=and(eq(students.id,input.id),eq(students.organizationId,orgId));
+        const [existing]=await db.select({id:students.id}).from(students).where(condition).limit(1);
+        if(!existing)throw new Error('Student not found');
+        await db.delete(students).where(condition);
         return { success: true };
       }),
     
@@ -2179,13 +2179,15 @@ export const appRouter = router({
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { studentNotes, students } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
+        const { eq, and } = await import("drizzle-orm");
         
         const db = await getDb();
         if (!db) throw new Error('Database not available');
         
         // Verify student exists
-        const student = await db.select().from(students).where(eq(students.id, input.studentId)).limit(1);
+        const orgId=ctx.currentOrganizationId;
+        if(!orgId)throw new Error('No organization context');
+        const student = await db.select().from(students).where(and(eq(students.id,input.studentId),eq(students.organizationId,orgId))).limit(1);
         if (student.length === 0) {
           throw new Error('Student not found');
         }
@@ -2209,18 +2211,21 @@ export const appRouter = router({
       }),
     
     // Get notes for a student
-    getNotes: publicProcedure
+    getNotes: protectedProcedure
       .input(z.object({
         studentId: z.number(),
       }))
-      .query(async ({ input }) => {
+      .query(async ({ input,ctx }) => {
         const { getDb } = await import("./db");
-        const { studentNotes } = await import("../drizzle/schema");
-        const { eq, desc } = await import("drizzle-orm");
+        const { studentNotes,students } = await import("../drizzle/schema");
+        const { eq, desc, and } = await import("drizzle-orm");
         
         const db = await getDb();
         if (!db) throw new Error('Database not available');
         
+        const orgId=ctx.currentOrganizationId;if(!orgId)throw new Error('No organization context');
+        const [student]=await db.select({id:students.id}).from(students).where(and(eq(students.id,input.studentId),eq(students.organizationId,orgId))).limit(1);
+        if(!student)throw new Error('Student not found');
         const notes = await db.select()
           .from(studentNotes)
           .where(eq(studentNotes.studentId, input.studentId))
@@ -2235,14 +2240,17 @@ export const appRouter = router({
         noteId: z.number(),
         isCompleted: z.boolean(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input,ctx }) => {
         const { getDb } = await import("./db");
-        const { studentNotes } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
+        const { studentNotes,students } = await import("../drizzle/schema");
+        const { eq, and } = await import("drizzle-orm");
         
         const db = await getDb();
         if (!db) throw new Error('Database not available');
         
+        const orgId=ctx.currentOrganizationId;if(!orgId)throw new Error('No organization context');
+        const [note]=await db.select({id:studentNotes.id}).from(studentNotes).innerJoin(students,eq(studentNotes.studentId,students.id)).where(and(eq(studentNotes.id,input.noteId),eq(students.organizationId,orgId))).limit(1);
+        if(!note)throw new Error('Note not found');
         await db.update(studentNotes)
           .set({ 
             isCompleted: input.isCompleted ? 1 : 0,
@@ -2269,8 +2277,8 @@ export const appRouter = router({
       }))
       .query(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
-        const { students } = await import("../drizzle/schema");
-        const { eq, and, or, like, sql, desc, asc } = await import("drizzle-orm");
+        const { students, studentAttendance } = await import("../drizzle/schema");
+        const { eq, and, or, like, sql, desc, asc, isNull } = await import("drizzle-orm");
         
         const db = await getDb();
         if (!db) throw new Error('Database not available');
@@ -2278,15 +2286,12 @@ export const appRouter = router({
         const orgId = ctx.currentOrganizationId;
         console.log('[getListWithFilters] Query with orgId:', orgId, 'user:', ctx.user?.id);
         
-        // Build where conditions - start with empty array
-        const conditions: any[] = [];
-        
-        // If we have an orgId, filter by it. Otherwise, return all students
-        if (orgId) {
-          conditions.push(eq(students.organizationId, orgId));
-        } else {
-          console.log('[getListWithFilters] No orgId, returning all students');
-        }
+        // Never expose other organizations' rosters if active tenant context is absent.
+        if (!orgId) return { students: [], total: 0 };
+        const conditions: any[] = [eq(students.organizationId, orgId)];
+        const cutoff = new Date(Date.now() - 14 * 86400000).toISOString().slice(0,19).replace('T',' ');
+        const lastAttendance = sql<string|null>`(SELECT MAX(${studentAttendance.classDate}) FROM ${studentAttendance} WHERE ${studentAttendance.studentId} = ${students.id} AND ${studentAttendance.status} = 'attended')`;
+        const riskCondition = sql`(${students.status} = 'Active' AND COALESCE(${lastAttendance}, ${students.createdAt}) <= ${cutoff})`;
         
         if (input.search) {
           const searchPattern = `%${input.search}%`;
@@ -2294,21 +2299,28 @@ export const appRouter = router({
             or(
               like(students.firstName, searchPattern),
               like(students.lastName, searchPattern),
+              sql`CONCAT(${students.firstName}, ' ', ${students.lastName}) LIKE ${searchPattern}`,
               like(students.email, searchPattern),
               like(students.phone, searchPattern)
             )
           );
         }
         
-        if (input.status) {
-          conditions.push(eq(students.status, input.status));
+        if (input.status === 'At Risk') {
+          conditions.push(riskCondition);
+        } else if (input.status) {
+          conditions.push(eq(students.status, input.status as 'Active'|'Inactive'|'On Hold'));
         }
         
-        if (input.program) {
+        if (input.program === '__unassigned__') {
+          conditions.push(or(isNull(students.program),eq(students.program,'')));
+        } else if (input.program) {
           conditions.push(eq(students.program, input.program));
         }
         
-        if (input.beltRank) {
+        if (input.beltRank === '__unranked__') {
+          conditions.push(or(isNull(students.beltRank),eq(students.beltRank,'')));
+        } else if (input.beltRank) {
           conditions.push(eq(students.beltRank, input.beltRank));
         }
         
@@ -2357,6 +2369,8 @@ export const appRouter = router({
           guardianPhone: students.guardianPhone,
           guardianEmail: students.guardianEmail,
           organizationId: students.organizationId,
+          lastAttendedAt: lastAttendance,
+          atRisk: sql<number>`CASE WHEN ${riskCondition} THEN 1 ELSE 0 END`,
         })
           .from(students);
         if (conditions.length > 0) {
@@ -2364,11 +2378,11 @@ export const appRouter = router({
           query = query.where(and(...conditions));
         }
         const result = await query
-          .orderBy(sortFn(sortColumn))
+          .orderBy(sortFn(sortColumn), asc(students.id))
           .limit(input.limit)
           .offset(offset);
         
-        return { students: result, total };
+        return { students: result.map(row=>({...row,atRisk:Boolean(Number(row.atRisk))})), total:Number(total) };
       }),
     
     // Get student analytics and KPI metrics
@@ -2376,7 +2390,7 @@ export const appRouter = router({
       .input(z.void())
       .query(async ({ ctx }) => {
         const { getDb } = await import("./db");
-        const { students } = await import("../drizzle/schema");
+        const { students, studentAttendance } = await import("../drizzle/schema");
         const { eq, and, count, sql } = await import("drizzle-orm");
         
         const db = await getDb();
@@ -2395,6 +2409,8 @@ export const appRouter = router({
             inactive: 0,
             pending: 0,
             statusBreakdown: [],
+            programBreakdown: [],
+            beltBreakdown: [],
           };
         }
         
@@ -2425,13 +2441,12 @@ export const appRouter = router({
           
           const active = Number(activeResult[0]?.count || 0);
           
-          // Get at-risk students
+          // At-risk is calculated from recorded attendance, not a nonexistent status enum.
+          const cutoff = new Date(Date.now() - 14 * 86400000).toISOString().slice(0,19).replace('T',' ');
+          const lastAttendance = sql`(SELECT MAX(${studentAttendance.classDate}) FROM ${studentAttendance} WHERE ${studentAttendance.studentId} = ${students.id} AND ${studentAttendance.status} = 'attended')`;
           const atRiskResult = await db.select({ count: count().as('count') })
             .from(students)
-            .where(and(
-              eq(students.organizationId, orgId),
-              eq(students.status, 'At Risk')
-            ));
+            .where(and(eq(students.organizationId,orgId),eq(students.status,'Active'),sql`COALESCE(${lastAttendance}, ${students.createdAt}) <= ${cutoff}`));
           
           const atRisk = Number(atRiskResult[0]?.count || 0);
           
@@ -2455,6 +2470,10 @@ export const appRouter = router({
           
           const pending = Number(pendingResult[0]?.count || 0);
           
+          const [programBreakdown,beltBreakdown] = await Promise.all([
+            db.select({label:students.program,count:count()}).from(students).where(eq(students.organizationId,orgId)).groupBy(students.program),
+            db.select({label:students.beltRank,count:count()}).from(students).where(eq(students.organizationId,orgId)).groupBy(students.beltRank),
+          ]);
           console.log('[Analytics] Results:', { total, active, atRisk, inactive, pending, orgId });
           
           return {
@@ -2464,6 +2483,8 @@ export const appRouter = router({
             inactive,
             pending,
             statusBreakdown: statusCounts,
+            programBreakdown,
+            beltBreakdown,
           };
         } catch (error) {
           console.error('[Analytics] Error querying analytics:', error);
