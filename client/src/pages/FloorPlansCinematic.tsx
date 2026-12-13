@@ -1,66 +1,34 @@
-import {useEffect,useMemo,useState} from "react";
-import {AlertCircle,Box,Building2,ChevronRight,Grid3x3,MapPin,Pencil,Plus,RotateCcw,Trash2,Users} from "lucide-react";
+import {useEffect,useState} from "react";
+import {AlertCircle,ArrowLeft,RotateCcw} from "lucide-react";
 import ManagementLayout from "@/components/ManagementLayout";
 import {useTheme} from "@/contexts/ThemeContext";
 import {trpc} from "@/lib/trpc";
 import {toast} from "sonner";
-import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription,DialogFooter} from "@/components/ui/dialog";
+import FloorStudioWorkspace from "@/components/FloorStudioWorkspace";
 import {CinematicFloorPlanner} from "@/components/CinematicFloorPlanner";
-import {profileFor,validDimensions,type Room} from "@/components/floorWorkspaceModel";
-import {calculateMaxCapacity} from "@/lib/equipmentProfiles";
-type Template="kickboxing_bags"|"yoga_grid"|"karate_lines";
-type Form={roomName:string;locationId:string;width:string;length:string;spacing:string;template:Template;rotation:"horizontal"|"vertical";count:string;notes:string};
-const empty:Form={roomName:"",locationId:"",width:"30",length:"40",spacing:"3",template:"kickboxing_bags",rotation:"horizontal",count:"0",notes:""};
-const labels:Record<Template,string>={kickboxing_bags:"Kickboxing bags",yoga_grid:"Yoga mats",karate_lines:"Karate positions"};
-type Plan={id:number;roomName:string;locationId:number|null;widthFeet:number|null;lengthFeet:number|null;templateType:Template;safetySpacingFeet:number;matRotation:"horizontal"|"vertical"|null;notes:string|null;bagsInstalled:number|null;maxCapacity:number|null};
+import {createDraft,fromSaved,type StudioDraft} from "@/components/floorStudioModel";
+
 function FloorPlansContent(){
  const {theme}=useTheme(),utils=trpc.useUtils();
  const plans=trpc.floorPlans.getAll.useQuery(),locations=trpc.floorPlans.getLocations.useQuery();
- const [newLocationName,setNewLocationName]=useState("");
- const [selectedId,setSelectedId]=useState<number|null>(null),[dialog,setDialog]=useState<"create"|"edit"|null>(null),[form,setForm]=useState<Form>(empty),[formError,setFormError]=useState("");
+ const [selectedId,setSelectedId]=useState<number|null|undefined>(undefined),[newCounter,setNewCounter]=useState(0),[preview,setPreview]=useState(false);
  const all=plans.data||[],sites=locations.data||[];
- useEffect(()=>{if(plans.isSuccess&&selectedId===null)setSelectedId(all[0]?.id??null);},[plans.isSuccess,plans.data,selectedId]);
+ useEffect(()=>{if(plans.isSuccess&&selectedId===undefined)setSelectedId(all[0]?.id??null);},[plans.isSuccess,plans.data,selectedId]);
  const detail=trpc.floorPlans.getById.useQuery({id:selectedId||0},{enabled:!!selectedId});
- const selected=all.find(p=>p.id===selectedId);
- const createLocation=trpc.floorPlans.createLocation.useMutation({onSuccess:async loc=>{await utils.floorPlans.getLocations.invalidate();setForm(prev=>({...prev,locationId:String(loc.id)}));setNewLocationName("");toast.success("Location added");},onError:error=>setFormError(error.message)});
- const create=trpc.floorPlans.create.useMutation({onSuccess:data=>{setDialog(null);setSelectedId(data.id);void utils.floorPlans.getAll.invalidate();toast.success("Floor plan created");},onError:error=>setFormError(error.message)});
- const update=trpc.floorPlans.update.useMutation({onSuccess:()=>{setDialog(null);void utils.floorPlans.getAll.invalidate();if(selectedId)void utils.floorPlans.getById.invalidate({id:selectedId});toast.success("Room settings saved");},onError:error=>setFormError(error.message)});
- const remove=trpc.floorPlans.delete.useMutation({onSuccess:()=>{void utils.floorPlans.getAll.invalidate();setSelectedId(null);toast.success("Floor plan deleted");},onError:error=>toast.error(error.message)});
- const openCreate=()=>{setForm({...empty,locationId:sites.length===1?String(sites[0].id):""});setFormError("");setDialog("create");};
- const openEdit=(p:Plan)=>{setSelectedId(p.id);setForm({roomName:p.roomName,locationId:p.locationId==null?"":String(p.locationId),width:String(p.widthFeet??""),length:String(p.lengthFeet??""),spacing:String(p.safetySpacingFeet??3),template:p.templateType,rotation:p.matRotation||"horizontal",count:String(p.bagsInstalled??0),notes:p.notes||""});setFormError("");setDialog("edit");};
- const change=<K extends keyof Form>(key:K,value:Form[K])=>{setForm(prev=>({...prev,[key]:value}));setFormError("");};
- const formRoom:Room={id:0,roomName:form.roomName,widthFeet:Number(form.width),lengthFeet:Number(form.length),squareFeet:null,templateType:form.template,safetySpacingFeet:Number(form.spacing),spots:[]};
- const capacity=useMemo(()=>validDimensions(formRoom.widthFeet,formRoom.lengthFeet)?calculateMaxCapacity(formRoom.widthFeet!,formRoom.lengthFeet!,profileFor(formRoom)):null,[form.width,form.length,form.spacing,form.template]);
- const save=(e:React.FormEvent)=>{e.preventDefault();const width=Number(form.width),length=Number(form.length),spacing=Number(form.spacing),count=Number(form.count),locationId=Number(form.locationId);
-  if(!form.roomName.trim()||!sites.some(s=>s.id===locationId)){setFormError("Enter a room name and choose a location.");return;}
-  if(!Number.isInteger(width)||!Number.isInteger(length)||width<=0||length<=0||width>1000||length>1000||!Number.isInteger(spacing)||spacing<0||spacing>30){setFormError("Use positive whole-foot dimensions and a spacing between 0 and 30 ft.");return;}
-  const values={roomName:form.roomName.trim(),widthFeet:width,lengthFeet:length,safetySpacingFeet:spacing,locationId,matRotation:form.rotation,notes:form.notes.trim()||undefined};
-  if(dialog==="create"){if(!Number.isInteger(count)||count<0||count>500||count>(capacity?.maxCapacity??0)){setFormError("Initial station count exceeds the modeled planning capacity.");return;}create.mutate({...values,templateType:form.template,safetySpacing:spacing,initialStationCount:count});}
-  else if(selectedId)update.mutate({...values,id:selectedId,notes:form.notes.trim()||null});
+ const save=trpc.floorPlans.saveStudio.useMutation(),remove=trpc.floorPlans.delete.useMutation();
+ const newRoom=()=>{setPreview(false);setSelectedId(null);setNewCounter(v=>v+1);};
+ const loadRoom=(id:number)=>{setPreview(false);setSelectedId(id);};
+ const saveRoom=async(draft:StudioDraft,base:StudioDraft|null)=>{
+  const result=await save.mutateAsync({id:draft.id>0?draft.id:undefined,roomName:draft.roomName.trim(),locationId:draft.locationId??undefined,newLocationName:draft.locationId?undefined:draft.newLocationName.trim(),widthFeet:draft.widthFeet!,lengthFeet:draft.lengthFeet!,safetySpacingFeet:draft.safetySpacingFeet,templateType:draft.templateType,matRotation:draft.matRotation,notes:draft.notes,baseSpotIds:base?.spots.filter(s=>s.id>0).map(s=>s.id)||[],spots:draft.spots.map(s=>({id:s.id>0?s.id:undefined,spotNumber:s.spotNumber,positionX:s.positionX,positionY:s.positionY,spotType:s.spotType}))});
+  await Promise.all([utils.floorPlans.getAll.invalidate(),utils.floorPlans.getLocations.invalidate(),utils.floorPlans.getById.invalidate({id:result.id})]);
+  try {const updated=await utils.floorPlans.getById.fetch({id:result.id});setSelectedId(result.id);toast.success("Room saved");return fromSaved(updated);}
+  catch {toast.success("Room saved. Refreshing saved room…");setSelectedId(result.id);return {...draft,id:result.id};}
  };
- const deletePlan=(plan:Plan)=>{if(window.confirm(`Delete "${plan.roomName}" and its stations? This cannot be undone.`))remove.mutate({id:plan.id});};
- const reload=()=>{void plans.refetch();void locations.refetch();if(selectedId)void detail.refetch();};
- return <section className="df-floor-workspace" data-floor-theme={theme}>
-  <div className="df-floor-page-header"><div><h1>Floor plans</h1><p>Design your training spaces, place equipment, and preview your room from above or in 3D.</p></div><button className="df-floor-primary" type="button" onClick={openCreate}><Plus size={19}/> Create floor plan</button></div>
-  <div className="df-floor-workspace-grid"><aside className="df-floor-sidebar"><div className="df-floor-sidebar-heading"><div><h2>Studios</h2><small>{all.length} {all.length===1?"room":"rooms"}</small></div><button type="button" className="df-floor-icon" onClick={openCreate} aria-label="Create floor plan" title="Create floor plan"><Plus size={18}/></button></div>
-    {plans.isLoading?<p className="df-floor-sidebar-note">Loading rooms…</p>:plans.isError?<p className="df-floor-sidebar-note">Rooms unavailable.</p>:all.length===0?<p className="df-floor-sidebar-note">No rooms linked to your organization's locations.</p>:<div className="df-floor-room-list">{all.map(p=>{const Icon=p.templateType==="kickboxing_bags"?Box:p.templateType==="yoga_grid"?Grid3x3:Users;const location=sites.find(s=>s.id===p.locationId);return <div key={p.id} className={`df-floor-room-card ${selectedId===p.id?"selected":""}`}><button type="button" className="df-floor-room-select" aria-pressed={p.id===selectedId} onClick={()=>setSelectedId(p.id)}><span className="df-floor-room-icon"><Icon size={20}/></span><span><b>{p.roomName}</b><small>{labels[p.templateType]||p.templateType}</small><small>{p.widthFeet&&p.lengthFeet?`${p.widthFeet} × ${p.lengthFeet} ft`:"Dimensions not set"}{location?` · ${location.name}`:""}</small></span><ChevronRight size={15}/></button>{p.id===selectedId&&<div className="df-floor-room-actions"><button type="button" className="df-floor-button" onClick={()=>openEdit(p)}><Pencil size={14}/> Settings</button><button type="button" className="df-floor-icon df-floor-remove" title="Delete room" aria-label={`Delete ${p.roomName}`} onClick={()=>deletePlan(p)}><Trash2 size={15}/></button></div>}</div>})}</div>}
-    <div className="df-floor-sidebar-footer"><MapPin size={15}/>{sites.length} linked {sites.length===1?"location":"locations"}</div>
-  </aside><div className="df-floor-main">{plans.isError||detail.isError?<div className="df-floor-empty" role="alert"><AlertCircle size={36}/><h2>Unable to load floor plans</h2><p>Your room records have not been deleted.</p><button className="df-floor-button" onClick={reload}><RotateCcw size={16}/> Retry</button></div>:plans.isLoading||(selectedId&&detail.isLoading)?<div className="df-floor-empty" role="status"><span className="df-floor-spinner"/><p>Loading room plan…</p></div>:detail.data&&detail.data.id===selectedId?<CinematicFloorPlanner key={detail.data.id} floorPlan={detail.data} theme={theme} showModeSwitch/>:<div className="df-floor-empty"><Box size={40}/><h2>Design your first training space</h2><p>Choose a location, enter room dimensions, and place the training stations. Existing plans must be linked to one of your organization's locations.</p><button type="button" className="df-floor-primary" onClick={openCreate}><Plus size={17}/> Create floor plan</button></div>}</div></div>
-  <Dialog open={!!dialog} onOpenChange={open=>{if(!open)setDialog(null);}}><DialogContent data-floor-theme={theme} className="df-floor-dialog sm:max-w-[580px] max-h-[90dvh] overflow-y-auto">
-   <DialogHeader><DialogTitle>{dialog==="create"?"Create floor plan":"Room settings"}</DialogTitle><DialogDescription>{dialog==="create"?"Enter the measured room dimensions and choose the equipment type.":"Updates the room without regenerating or deleting any existing station."}</DialogDescription></DialogHeader>
-   <form className="df-floor-form" onSubmit={save}>
-    <div><label htmlFor="floor-name">Room name</label><input id="floor-name" required value={form.roomName} onChange={e=>change("roomName",e.target.value)} placeholder="Main Dojo"/></div>
-    <div><label htmlFor="floor-location">Location</label><select id="floor-location" required value={form.locationId} onChange={e=>change("locationId",e.target.value)}><option value="">Select a location</option>{sites.map(site=><option key={site.id} value={site.id}>{site.name}</option>)}</select>{!sites.length&&<div className="df-floor-location-create"><p className="df-floor-form-note">Your organization has no linked locations yet. Add a location to create a room.</p><div><input aria-label="New location name" value={newLocationName} onChange={e=>setNewLocationName(e.target.value)} placeholder="Location name"/><button type="button" className="df-floor-button" disabled={!newLocationName.trim()||createLocation.isPending} onClick={()=>createLocation.mutate({name:newLocationName.trim()})}><Plus size={14}/> Add location</button></div></div>}</div>
-    <div className="df-floor-form-row"><div><label htmlFor="floor-width">Width (whole feet)</label><input required id="floor-width" type="number" min="1" max="1000" step="1" value={form.width} onChange={e=>change("width",e.target.value)}/></div><div><label htmlFor="floor-length">Length (whole feet)</label><input required id="floor-length" type="number" min="1" max="1000" step="1" value={form.length} onChange={e=>change("length",e.target.value)}/></div></div>
-    <div className="df-floor-form-row"><div><label htmlFor="floor-template">Equipment template</label><select id="floor-template" value={form.template} disabled={dialog==="edit"} onChange={e=>change("template",e.target.value as Template)}>{Object.entries(labels).map(([key,label])=><option value={key} key={key}>{label}</option>)}</select></div><div><label htmlFor="floor-spacing">Clearance setting (ft)</label><input id="floor-spacing" type="number" min="0" max="30" step="1" required value={form.spacing} onChange={e=>change("spacing",e.target.value)}/></div></div>
-    {form.template==="yoga_grid"&&<div><label htmlFor="floor-rotation">Mat orientation</label><select id="floor-rotation" value={form.rotation} onChange={e=>change("rotation",e.target.value as Form["rotation"])}><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option></select></div>}
-    {capacity&&<div className="df-floor-form-cap"><span>Estimated planning capacity</span><b>{capacity.maxCapacity} stations</b><small>{capacity.maxColumns} columns × {capacity.maxRows} rows · modeled clearance is not a safety certification</small></div>}
-    {dialog==="create"&&<div><label htmlFor="floor-count">Initial station count</label><input id="floor-count" type="number" min="0" max={Math.min(500,capacity?.maxCapacity??0)} step="1" required value={form.count} onChange={e=>change("count",e.target.value)}/><p className="df-floor-form-note">Start with 0 for an empty room, or add stations automatically within the modeled capacity.</p></div>}
-    <div><label htmlFor="floor-notes">Notes</label><textarea id="floor-notes" rows={3} value={form.notes} onChange={e=>change("notes",e.target.value)} placeholder="Room details, equipment or layout notes"/></div>
-    {formError&&<p role="alert" className="df-floor-form-error">{formError}</p>}
-    <DialogFooter><button type="button" className="df-floor-button" onClick={()=>setDialog(null)}>Cancel</button><button type="submit" className="df-floor-primary" disabled={create.isPending||update.isPending||!sites.length}>{create.isPending||update.isPending?"Saving…":dialog==="create"?"Create floor plan":"Save room settings"}</button></DialogFooter>
-   </form>
-  </DialogContent></Dialog>
- </section>;
+ const deleteRoom=async(id:number)=>{await remove.mutateAsync({id});newRoom();await utils.floorPlans.getAll.invalidate();toast.success("Room deleted");};
+ const retry=()=>{void plans.refetch();void locations.refetch();if(selectedId)void detail.refetch();};
+ if(plans.isError||locations.isError||(selectedId&&detail.isError))return <section className="fs-studio" data-studio-theme={theme}><div className="fs-loading" role="alert"><AlertCircle size={32}/><h2>Unable to load room records</h2><p>Your saved plans have not been changed.</p><button className="fs-secondary" onClick={retry}><RotateCcw size={16}/> Retry</button></div></section>;
+ if(plans.isLoading||locations.isLoading||selectedId===undefined||(selectedId&&(!detail.data||detail.data.id!==selectedId)))return <section className="fs-studio" data-studio-theme={theme}><div className="fs-loading" role="status"><span className="fs-spinner"/>Loading Floor Studio…</div></section>;
+ if(preview&&selectedId&&detail.data)return <div style={{padding:18}}><button type="button" className="fs-secondary" onClick={()=>setPreview(false)}><ArrowLeft size={16}/> Back to Floor Studio</button><CinematicFloorPlanner floorPlan={detail.data} theme={theme} initialMode="kiosk" showModeSwitch/></div>;
+ return <FloorStudioWorkspace key={selectedId??"new-"+newCounter} theme={theme} initialDraft={selectedId&&detail.data?fromSaved(detail.data):createDraft(sites.length===1?sites[0].id:null)} plans={all} locations={sites} onLoadRoom={loadRoom} onNewRoom={newRoom} onSave={saveRoom} onDeleteRoom={deleteRoom} onPreview={selectedId?()=>setPreview(true):undefined}/>;
 }
 export default function FloorPlansCinematic(){return <ManagementLayout><FloorPlansContent/></ManagementLayout>;}

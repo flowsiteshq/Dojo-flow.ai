@@ -197,6 +197,54 @@ export const floorPlansRouter = router({
    return {...plan,spots};
   }),
 
+  // Atomic editor save: retains existing station IDs and never regenerates saved stations.
+  saveStudio: protectedProcedure.input(z.object({
+    id:z.number().int().positive().optional(),roomName:z.string().trim().min(1).max(255),
+    locationId:z.number().int().positive().optional(),newLocationName:z.string().trim().min(1).max(255).optional(),
+    widthFeet:z.number().int().positive().max(1000),lengthFeet:z.number().int().positive().max(1000),
+    safetySpacingFeet:z.number().int().min(0).max(30),templateType:templateTypeSchema,matRotation:z.enum(["horizontal","vertical"]).default("horizontal"),
+    notes:z.string().max(10000).optional(),baseSpotIds:z.array(z.number().int().positive()).max(500).default([]),
+    spots:z.array(z.object({id:z.number().int().positive().optional(),spotNumber:z.number().int().positive(),positionX:z.number().int().min(0).max(100).nullable(),positionY:z.number().int().min(0).max(100).nullable(),spotType:z.enum(["bag","mat","rank_position"])})).max(500),
+  })).mutation(async ({input,ctx})=>{
+    const db=await getDb();if(!db)throw new Error("Database not available");
+    const orgId=ctx.currentOrganizationId;if(!orgId)throw new Error("No active organization");
+    if(!input.locationId&&!input.newLocationName)throw new Error("Choose or name a location");
+    const existingPlan=input.id?await requireOwnedPlan(db,orgId,input.id):null;
+    const profile=roomProfile(input.templateType,input.safetySpacingFeet);
+    const cap=calculateMaxCapacity(input.widthFeet,input.lengthFeet,profile);
+    const knownIds=input.spots.flatMap(s=>s.id?[s.id]:[]);
+    if(new Set(knownIds).size!==knownIds.length||new Set(input.spots.map(s=>s.spotNumber)).size!==input.spots.length)throw new Error("Duplicate station identifiers");
+    if(input.spots.some(s=>(s.positionX===null)!==(s.positionY===null)))throw new Error("Station coordinates must be both set or both empty");
+    return db.transaction(async tx=>{
+      let locationId=input.locationId;
+      if(locationId){const [site]=await tx.select({id:locations.id}).from(locations).where(and(eq(locations.id,locationId),eq(locations.organizationId,orgId))).limit(1);if(!site)throw new Error("Location not found in this organization");}
+      else {const [result]=await tx.insert(locations).values({name:input.newLocationName!,organizationId:orgId,isActive:1});locationId=Number(result.insertId);}
+      const existing=existingPlan?await tx.select().from(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,existingPlan.id)):[];
+      const actualIds=new Set(existing.map(s=>s.id));
+      if(existingPlan&&(actualIds.size!==input.baseSpotIds.length||input.baseSpotIds.some(id=>!actualIds.has(id))))throw new Error("Stations changed in another session. Reload the room before saving.");
+      if(knownIds.some(id=>!actualIds.has(id)))throw new Error("A station does not belong to this room");
+      if(existingPlan&&knownIds.length&&existingPlan.templateType!==input.templateType)throw new Error("Remove the existing stations before switching equipment templates");
+      const newSpots=input.spots.filter(s=>!s.id);
+      if((!existingPlan||input.spots.length>existing.length)&&input.spots.length>cap.maxCapacity)throw new Error(`The configured planning capacity is ${cap.maxCapacity} stations`);
+      const expectedType=input.templateType==="kickboxing_bags"?"bag":input.templateType==="yoga_grid"?"mat":"rank_position";
+      if(newSpots.some(s=>s.spotType!==expectedType))throw new Error("Equipment type does not match the room template");
+      const coords=input.spots.filter(s=>s.positionX!==null&&s.positionY!==null);
+      if(newSpots.some(s=>s.positionX===null||s.positionY===null||!isValidPosition(s.positionX!,s.positionY!,input.widthFeet,input.lengthFeet,profile,coords.map(p=>({x:p.positionX!,y:p.positionY!})),coords.indexOf(s)).valid))throw new Error("New stations must fit the modeled clearance before saving.");
+      const omitted=existing.filter(s=>!knownIds.includes(s.id));
+      for(const old of omitted){const [assignment]=await tx.select({id:sessionSpotAssignments.id}).from(sessionSpotAssignments).where(eq(sessionSpotAssignments.spotId,old.id)).limit(1);if(assignment)throw new Error(`Station ${old.spotNumber} has session assignments and cannot be removed.`);}
+      const values={roomName:input.roomName,locationId:locationId!,widthFeet:input.widthFeet,lengthFeet:input.lengthFeet,squareFeet:input.widthFeet*input.lengthFeet,safetySpacingFeet:input.safetySpacingFeet,templateType:input.templateType,matRotation:input.matRotation,notes:input.notes||null,maxCapacity:cap.maxCapacity,bagsInstalled:input.spots.filter(s=>s.spotType==="bag").length};
+      let id=existingPlan?.id;
+      if(id){await tx.update(floorPlans).set(values).where(eq(floorPlans.id,id));}
+      else{const [result]=await tx.insert(floorPlans).values({...values,defaultLayout:"grid"});id=Number(result.insertId);}
+      for(const old of omitted)await tx.delete(floorPlanSpots).where(and(eq(floorPlanSpots.id,old.id),eq(floorPlanSpots.floorPlanId,id)));
+      for(const spot of input.spots){
+        if(spot.id){const saved=existing.find(s=>s.id===spot.id)!;await tx.update(floorPlanSpots).set({positionX:spot.positionX,positionY:spot.positionY,spotNumber:saved.spotNumber}).where(and(eq(floorPlanSpots.id,spot.id),eq(floorPlanSpots.floorPlanId,id)));}
+        else await tx.insert(floorPlanSpots).values({floorPlanId:id,spotNumber:spot.spotNumber,spotLabel:`${spot.spotType==="bag"?"Bag":"Station"} ${spot.spotNumber}`,positionX:spot.positionX,positionY:spot.positionY,spotType:spot.spotType,isAvailable:1});
+      }
+      return {id,stationCount:input.spots.length};
+    });
+  }),
+
   create: protectedProcedure.input(z.object({
     roomName:z.string().trim().min(1),lengthFeet:z.number().int().positive().max(1000),widthFeet:z.number().int().positive().max(1000),
     templateType:templateTypeSchema,safetySpacing:z.number().int().min(0).max(30).default(3),locationId:z.number(),
@@ -301,7 +349,7 @@ export const floorPlansRouter = router({
       if (!db) throw new Error("Database not available");
       
       await requireOwnedPlan(db,ctx.currentOrganizationId,input.id);
-      await db.transaction(async tx=>{await tx.delete(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,input.id));await tx.delete(floorPlans).where(eq(floorPlans.id,input.id));});
+      await db.transaction(async tx=>{const spots=await tx.select({id:floorPlanSpots.id}).from(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,input.id));for(const spot of spots){const [assignment]=await tx.select({id:sessionSpotAssignments.id}).from(sessionSpotAssignments).where(eq(sessionSpotAssignments.spotId,spot.id)).limit(1);if(assignment)throw new Error('This room has session assignments and cannot be deleted.');}await tx.delete(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,input.id));await tx.delete(floorPlans).where(eq(floorPlans.id,input.id));});
       
       return { success: true };
     }),
