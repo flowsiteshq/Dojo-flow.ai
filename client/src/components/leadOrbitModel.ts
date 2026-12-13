@@ -89,3 +89,17 @@ export function positionNode(node:OrbitNode,seconds:number,centerX:number,center
  return {x:centerX+Math.cos(angle)*node.radius*scale,y:centerY+Math.sin(angle)*node.radius*ORBIT_TILT*scale};
 }
 export function clampZoom(value:number) {return Math.max(.65,Math.min(8,value))}
+
+export const ORBIT_TIME_SCALE=.35;
+export function orbitFit(width:number,height:number,extent:number,rightInset=0){
+ return Math.min(Math.max(120,width-rightInset-60)/(extent*2),Math.max(140,height-65)/(extent*2*ORBIT_TILT));
+}
+export function focusCamera(node:OrbitNode,seconds:number,width:number,height:number,extent:number,rightInset=0,zoom=3.5){
+ const scale=orbitFit(width,height,extent,rightInset)*zoom;
+ const center=positionNode(node,seconds,0,0,scale);
+ return {zoom,panX:-center.x,panY:-center.y};
+}
+export type FocusClock={id:number;seconds:number};
+export function nodeClock(id:number,seconds:number,focus:FocusClock|null,offsets:ReadonlyMap<number,number>){
+ return focus?.id===id?focus.seconds:seconds+(offsets.get(id)||0);
+}

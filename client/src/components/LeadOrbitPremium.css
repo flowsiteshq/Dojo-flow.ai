@@ -71,3 +71,15 @@
 .df-orbit-engagement-detail>span{display:flex;gap:6px;align-items:center}
 .df-orbit-engagement-detail>span>strong{margin-left:auto;color:#eafbff}
 @media(max-width:1023px){.df-orbit-engagement-key{grid-template-columns:1fr 1fr;gap:5px 2px;padding:3px 2px}.df-orbit-engagement-key>span{font-size:8px;gap:3px}.df-orbit-engagement-key>span>svg{width:10px;height:10px}.df-orbit-legend .df-orbit-engagement-toggle{font-size:10px;padding:3px 1px;gap:3px}.df-orbit-engagement-toggle svg{width:12px}.df-orbit-demo-label{font-size:8px!important;padding:4px 2px 0}}
+
+/* Locked inspector remains interactive while the galaxy moves. */
+.df-orbit-focused-card{pointer-events:auto;z-index:5;border-color:#73d9c88c;box-shadow:0 0 28px #4fd6c025,0 15px 42px #0009;min-width:215px;max-width:270px;max-height:46%;overflow-y:auto;scrollbar-width:thin;}
+.df-orbit-focus-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;}
+.df-orbit-focus-header span{display:flex;gap:5px;align-items:center;color:#93ebd7;font-size:10px;font-weight:650;letter-spacing:.12em;}
+.df-orbit-focus-header button,.df-orbit-focus-actions button{display:flex;justify-content:center;align-items:center;gap:5px;color:#e7fff8;background:#163e40;border:1px solid #77cbb44d;border-radius:6px;padding:5px 8px;font-size:11px;font-weight:650;cursor:pointer;}
+.df-orbit-focus-header button{border:0;background:#273b435c;padding:4px;}
+.df-orbit-focus-actions{display:flex;gap:6px;margin-top:10px;}
+.df-orbit-focus-actions button:first-child{flex:1;}
+.df-orbit-focus-actions button:hover,.df-orbit-focus-header button:hover{background:#245c54;}
+.df-orbit-roster-item[aria-pressed="true"]{box-shadow:inset 2px 0 0 var(--signal);background:#1b494c80;}
+@media(max-width:550px){.df-orbit-focused-card{max-height:43%;min-width:185px;max-width:215px;bottom:85px;left:12px;}}

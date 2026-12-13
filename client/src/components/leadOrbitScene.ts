@@ -1,13 +1,13 @@
-import { buildOrbit, ORBIT_COLORS, ORBIT_TILT, ORB_RADIUS, positionNode, satelliteTypes, ENGAGEMENT_META, type EngagementType, type OrbitNode, type OrbitStatus } from "./leadOrbitModel";
+import { buildOrbit, ORBIT_COLORS, ORBIT_TILT, ORB_RADIUS, positionNode, orbitFit, nodeClock, type FocusClock, satelliteTypes, ENGAGEMENT_META, type EngagementType, type OrbitNode, type OrbitStatus } from "./leadOrbitModel";
 export type OrbitModel=ReturnType<typeof buildOrbit>;
 export type Camera={zoom:number;panX:number;panY:number};
-export type OrbitAssets={nebula?:CanvasImageSource;sun?:CanvasImageSource;rightInset?:number;showEngagements?:boolean};
+export type OrbitAssets={nebula?:CanvasImageSource;sun?:CanvasImageSource;rightInset?:number;showEngagements?:boolean;focus?:FocusClock|null;offsets?:ReadonlyMap<number,number>};
 export type Hit={node:OrbitNode,x:number,y:number,r:number,satellites?:{x:number;y:number;r:number;type:EngagementType}[],label?:{x:number;y:number;w:number;h:number}};
 const hash=(n:number)=>{const x=Math.sin(n*127.1+311.7)*43758.5453;return x-Math.floor(x)};
 export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:OrbitModel,camera:Camera,seconds:number,hoverId:number|null,filter:OrbitStatus|"all",assets:OrbitAssets={}): {hits:Hit[],orb:{x:number;y:number;r:number},labels:number} {
  const viewWidth=w-(assets.rightInset||0);
  const cx=viewWidth/2+camera.panX,cy=h/2+camera.panY;
- const fit=Math.min(Math.max(120,viewWidth-60)/(model.extent*2),Math.max(140,h-65)/(model.extent*2*ORBIT_TILT));
+ const fit=orbitFit(w,h,model.extent,assets.rightInset||0);
  const scale=fit*camera.zoom;
  ctx.clearRect(0,0,w,h);
  const bg=ctx.createRadialGradient(w*.52,h*.45,0,w*.52,h*.45,Math.max(w,h)*.72);
@@ -51,16 +51,19 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
  // names as can fit; zooming, search, filtering or hovering reveals the rest.
  const visible=model.nodes.filter(n=>filter==="all"||n.status===filter);
  const hits:Hit[]=[];
+ const offsets=assets.offsets||new Map<number,number>();
  for(const n of visible){
-  const {x,y}=positionNode(n,seconds,cx,cy,scale);
+  const localTime=nodeClock(n.lead.id,seconds,assets.focus||null,offsets);
+  const {x,y}=positionNode(n,localTime,cx,cy,scale);
   if(x< -18||x>w+18||y< -18||y>h+18)continue;
-  const color=ORBIT_COLORS[n.status],r=n.lead.id===hoverId?4:Math.max(1.9,Math.min(4.2,2.7*Math.sqrt(camera.zoom)));
+  const locked=assets.focus?.id===n.lead.id;
+  const color=ORBIT_COLORS[n.status],r=locked?Math.min(7,4.2+camera.zoom*.38):n.lead.id===hoverId?4:Math.max(1.9,Math.min(4.2,2.7*Math.sqrt(camera.zoom)));
   const focused=n.lead.id===hoverId;
   const satellites:NonNullable<Hit["satellites"]>=[];
   if(assets.showEngagements!==false&&n.engagements.length){
    const types=satelliteTypes(n.engagements,focused||camera.zoom>=3?14:camera.zoom>=1.65?8:4);
    const rings=types.length>8?2:1;
-   const orbitRadius=r+Math.min(17,5.8+camera.zoom*1.9)+(focused?2:0);
+   const orbitRadius=r+Math.min(17,5.8+camera.zoom*1.9)+(locked?5:focused?2:0);
    const tilt=.72,phase=n.lead.id*2.39996;
    for(let j=0;j<rings;j++){
     const rr=orbitRadius+j*7;
@@ -68,10 +71,10 @@ export function drawOrbit(ctx:CanvasRenderingContext2D,w:number,h:number,model:O
     ctx.ellipse(x,y,rr,rr*tilt,phase*.5,0,Math.PI*2);ctx.stroke();
     const group=types.slice(j*8,j*8+8);
     for(let k=0;k<group.length;k++){
-     const type=group[k],theta=phase+k*Math.PI*2/group.length+seconds*(j?-.8:1.05);
+     const type=group[k],theta=phase+k*Math.PI*2/group.length+localTime*(j?-.8:1.05);
      const dx=Math.cos(theta)*rr,dy=Math.sin(theta)*rr*tilt,rotation=phase*.5;
      const sx=x+dx*Math.cos(rotation)-dy*Math.sin(rotation),sy=y+dx*Math.sin(rotation)+dy*Math.cos(rotation);
-     const sr=focused?1.7:Math.min(1.7,.72+camera.zoom*.22),signal=ENGAGEMENT_META[type].color;
+     const sr=locked?Math.min(2.8,1.6+camera.zoom*.18):focused?1.7:Math.min(1.7,.72+camera.zoom*.22),signal=ENGAGEMENT_META[type].color;
      ctx.fillStyle=signal;ctx.shadowColor=signal;ctx.shadowBlur=focused?6:3;
      ctx.beginPath();ctx.arc(sx,sy,sr,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
      ctx.fillStyle="#ffffffc9";ctx.beginPath();ctx.arc(sx,sy,Math.max(.28,sr*.29),0,Math.PI*2);ctx.fill();

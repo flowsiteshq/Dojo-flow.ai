@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildOrbit, getOrbitStatus, clampZoom, engagementProfile, satelliteTypes } from "./leadOrbitModel";
+import { buildOrbit, getOrbitStatus, clampZoom, engagementProfile, satelliteTypes, focusCamera, orbitFit, positionNode, nodeClock, ORBIT_TIME_SCALE } from "./leadOrbitModel";
 describe("Lead Orbit",()=>{
  it("maps real CRM stages to captured, engaged and cold",()=>{
   expect(getOrbitStatus("enrolled")).toBe("captured");
@@ -28,6 +28,27 @@ describe("Lead Orbit",()=>{
  it("distributes satellites among channels and caps crowded orbits",()=>{
   expect(satelliteTypes([{type:"call",count:30},{type:"email",count:2}],4)).toEqual(["call","email","call","email"]);
   expect(satelliteTypes([{type:"sms",count:100}],8)).toHaveLength(8);
+ });
+ it("centers the selected lead at the target zoom across screen sizes",()=>{
+  const model=buildOrbit([{id:1,status:"contact_made"}]);
+  const node=model.nodes[0],seconds=15;
+  for(const [w,h,inset] of [[1440,720,250],[375,480,0]]){
+   const camera=focusCamera(node,seconds,w,h,model.extent,inset);
+   const scale=orbitFit(w,h,model.extent,inset)*camera.zoom;
+   const point=positionNode(node,seconds,(w-inset)/2+camera.panX,h/2+camera.panY,scale);
+   expect(point.x).toBeCloseTo((w-inset)/2);
+   expect(point.y).toBeCloseTo(h/2);
+  }
+ });
+ it("freezes only the focused node and resumes without jumping",()=>{
+  const clocks=new Map<number,number>();
+  const focus={id:7,seconds:10};
+  expect(nodeClock(7,50,focus,clocks)).toBe(10);
+  expect(nodeClock(9,50,focus,clocks)).toBe(50);
+  clocks.set(7,focus.seconds-50);
+  expect(nodeClock(7,50,null,clocks)).toBe(10);
+  expect(nodeClock(7,51,null,clocks)).toBe(11);
+  expect(ORBIT_TIME_SCALE).toBeLessThan(.5);
  });
  it("renders an empty state without invented leads and bounds camera zoom",()=>{
   expect(buildOrbit([]).nodes).toHaveLength(0);
