@@ -1252,6 +1252,10 @@ export const appRouter = router({
 
   // CRM Dashboard APIs
   dashboard: router({
+    getKaiOverview: protectedProcedure.input(z.void()).query(async ({ ctx }) => {
+      const { getKaiOverview } = await import("./kaiOverview");
+      return getKaiOverview(ctx.currentOrganizationId);
+    }),
     stats: protectedProcedure.input(z.object({})).query(async ({ ctx }) => {
       const { getDashboardStats } = await import("./db");
       const stats = await getDashboardStats(ctx.currentOrganizationId);

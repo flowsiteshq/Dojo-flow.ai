@@ -9,6 +9,7 @@ export type EnvironmentType =
   | 'zen-bamboo-garden'
   | 'samurai-red-dojo'
   | 'samurai-storm'
+  | 'imperial-dojo'
   | 'ultra-modern-white'
   | 'futuristic-neon'
   // ── Martial Arts (3) ──────────────────────────────────────────────────────
@@ -79,6 +80,20 @@ export interface Environment {
 
 // ── Environment Definitions ────────────────────────────────────────────────────
 export const environments: Environment[] = [
+  {
+    id: 'imperial-dojo',
+    name: 'Imperial Dojo',
+    description: 'Golden sunbeams, tranquil garden, and KAI’s living energy core',
+    gradient: 'linear-gradient(135deg,#28190f,#44301e,#18100b)',
+    backgroundImage: '/environments/imperial-dojo.webp',
+    overlayColor: 'rgba(26, 17, 11, 0.15)',
+    accentColor: '#FF654C',
+    textColor: '#FFF5EA',
+    previewGradient: 'linear-gradient(135deg,#29180e,#d38c4c,#241710)',
+    industryTags: ['martial_arts'],
+    featured: true,
+    isNew: true,
+  },
 
   // ── Original 5 Environments ─────────────────────────────────────────────────
   {

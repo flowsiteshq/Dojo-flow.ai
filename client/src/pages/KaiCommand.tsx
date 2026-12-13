@@ -39,6 +39,7 @@ import { useKaiTutorial } from '@/contexts/KaiTutorialContext';
 import { UserAvatar } from '@/components/UserAvatar';
 import { useMobileLayout } from '@/hooks/useMobileLayout';
 import '@/styles/kai-light-command-center.css';
+import { KaiPremiumHome, KaiPremiumSidebar, KaiEnergyOrb, KaiVoiceInput } from '@/components/KaiPremiumCommand';
 
 // Global layout constants for unified chat layout
 const LAYOUT_CONSTANTS = {
@@ -199,6 +200,9 @@ export default function KaiCommand() {
   // On mobile, collapse the left panel entirely; on tablet, use narrower width
   const effectiveCommandWidth = isMobile ? 0 : isTablet ? Math.min(commandCenterWidth, 240) : commandCenterWidth;
   const [mobileOpsOpen, setMobileOpsOpen] = useState(false);
+  const [showCinemaHistory, setShowCinemaHistory] = useState(false);
+  const [showCinemaDirectives, setShowCinemaDirectives] = useState(false);
+  const [cinemaListening, setCinemaListening] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   // Use global Focus Mode context
@@ -383,16 +387,16 @@ export default function KaiCommand() {
   const isDark = theme === 'dark' || theme === 'cinematic';
   const isCinematic = theme === 'cinematic';
   const stormSelectedThisMount = useRef(false);
-  // Introduce the new Cinema scene once on this device. Later user selections remain respected.
+  // Introduce the new Imperial Dojo Cinema scene once on this device. Later user selections remain respected.
   useEffect(() => {
     if (!isCinematic || stormSelectedThisMount.current) return;
     stormSelectedThisMount.current = true;
-    const marker = 'dojoflow-samurai-storm-introduced-v1';
+    const marker = 'dojoflow-imperial-dojo-introduced-v1';
     try {
       if (localStorage.getItem(marker)) return;
       localStorage.setItem(marker, '1');
     } catch { /* The scene can still be previewed without storage. */ }
-    setDefaultEnvironment('samurai-storm');
+    setDefaultEnvironment('imperial-dojo');
   }, [isCinematic, setDefaultEnvironment]);
 
   // Get user initials for avatar fallback
@@ -667,6 +671,7 @@ export default function KaiCommand() {
     }
   });
   const statsQuery = trpc.dashboard.stats.useQuery({});
+  const cinemaOverview = trpc.dashboard.getKaiOverview.useQuery(undefined,{enabled:isCinematic,refetchInterval:60000});
   
   const messagesQuery = trpc.kai.getMessages.useQuery(
     { conversationId: selectedConversationId && !selectedConversationId.startsWith('new-') ? parseInt(selectedConversationId) : 0 },
@@ -2875,6 +2880,12 @@ export default function KaiCommand() {
     // Note: Notification creation would go here if we had a notifications table
   };
 
+  const premiumCinema = isCinematic && currentEnvironment.id === 'imperial-dojo';
+  const premiumHome = premiumCinema && messages.length === 0 && !isOnboardingActive;
+  const showPremiumOverview = premiumHome && !showCinemaDirectives;
+  const kaiOrbState = cinemaListening ? 'listening' : isLoading ? 'thinking' : currentSpeechMessageId ? 'speaking' : 'idle';
+  const cinemaPrompt = (prompt: string) => setMessageInput(prompt);
+
   return (
     <>
       {/* Error Alert for API failures */}
@@ -2891,10 +2902,10 @@ export default function KaiCommand() {
       
       {/* Cinematic Mode Vignette Overlay - Now rendered inside main content area, not here */}
       
-      <div ref={containerRef} className={`kai-command-page w-full overflow-hidden ${getKaiCommandBgClass()} ${!isDark && !isCinematic && !isFocusMode ? 'kaiLightCommandCenter' : ''} ${isCinematic ? 'brightness-[0.85]' : ''} ${isFocusMode ? 'focus-mode fixed inset-0 z-50' : ''} transition-all duration-500 ease-in-out`} style={{
+      <div ref={containerRef} className={`kai-command-page w-full overflow-hidden ${getKaiCommandBgClass()} ${!isDark && !isCinematic && !isFocusMode ? 'kaiLightCommandCenter' : ''} ${isCinematic && !premiumCinema ? 'brightness-[0.85]' : ''} ${premiumCinema ? 'kai-premium-cinema' : ''} ${showPremiumOverview ? 'kai-premium-home-view' : ''} ${isFocusMode ? 'focus-mode fixed inset-0 z-50' : ''} transition-all duration-500 ease-in-out`} style={{
         display: 'grid',
-        height: isFocusMode ? '100dvh' : 'calc(100vh - var(--topbar-h, 56px))',
-        maxHeight: isFocusMode ? '100dvh' : 'calc(100vh - var(--topbar-h, 56px))',
+        height: isFocusMode ? '100dvh' : premiumCinema ? 'calc(100dvh - var(--topbar-h, 56px) - var(--bottomnav-h, 72px))' : 'calc(100vh - var(--topbar-h, 56px))',
+        maxHeight: isFocusMode ? '100dvh' : premiumCinema ? 'calc(100dvh - var(--topbar-h, 56px) - var(--bottomnav-h, 72px))' : 'calc(100vh - var(--topbar-h, 56px))',
         gridTemplateColumns: managementPanelOpen 
           ? `${isFocusMode ? 0 : effectiveCommandWidth}px ${isFocusMode || effectiveCommandWidth === 0 ? '0px' : '8px'} minmax(${isMobile ? '100%' : '520px'}, 1fr) ${isMobile ? '0px' : 'clamp(360px, 30vw, 520px)'}`
           : `${isFocusMode ? 0 : effectiveCommandWidth}px ${isFocusMode || effectiveCommandWidth === 0 ? '0px' : '8px'} 1fr`,
@@ -2905,14 +2916,15 @@ export default function KaiCommand() {
         {/* Sidebar: fixed width, z-index 20 to stay above main content but below modals */}
         <div 
           style={{ 
-            width: isFocusMode ? '0px' : `${effectiveCommandWidth}px`,
+            width: isFocusMode ? '0px' : `${premiumCinema ? Math.max(0,effectiveCommandWidth-20) : effectiveCommandWidth}px`,
             opacity: isFocusMode ? 0 : 1,
             transform: isFocusMode ? 'translateX(-20px)' : 'translateX(0)',
             pointerEvents: isFocusMode ? 'none' : 'auto',
             zIndex: 20
           }}
-          className={`conversation-panel ${getSidebarBgClass()} border rounded-sm flex flex-col flex-shrink-0 m-4 mr-0 ${isDark || isCinematic ? 'shadow-[0_4px_24px_rgba(0,0,0,0.7)]' : 'shadow-lg'} overflow-hidden transition-all duration-300 ease-in-out ${isFocusMode ? 'invisible' : 'visible'} relative`}
+          className={`conversation-panel ${showPremiumOverview && !showCinemaHistory ? 'kai-premium-overview-panel' : ''} ${getSidebarBgClass()} border rounded-sm flex flex-col flex-shrink-0 m-4 mr-0 ${isDark || isCinematic ? 'shadow-[0_4px_24px_rgba(0,0,0,0.7)]' : 'shadow-lg'} overflow-hidden transition-all duration-300 ease-in-out ${isFocusMode ? 'invisible' : 'visible'} relative`}
         >
+          {showPremiumOverview && !showCinemaHistory ? <KaiPremiumSidebar data={cinemaOverview.data} loading={cinemaOverview.isLoading} error={cinemaOverview.isError} onNavigate={navigate} onPrompt={cinemaPrompt} onHistory={()=>setShowCinemaHistory(true)} /> : <>
           {/* Header - Tactical Command Style */}
           <div className={`p-4 border-b ${getBorderClass()}`}>
             {/* Search + New Op Button Row */}
@@ -3089,6 +3101,7 @@ export default function KaiCommand() {
               )}
             </div>
           </div>
+          </>}
         </div>
 
         {/* Swivel/Drag Bar - Only show when not in Focus Mode */}
@@ -3102,7 +3115,7 @@ export default function KaiCommand() {
             zIndex: 100,
             position: 'relative'
           }}
-          className={`cursor-col-resize flex items-center justify-center group transition-all duration-300 ease-in-out select-none ${
+          className={`kai-cinema-resizer cursor-col-resize flex items-center justify-center group transition-all duration-300 ease-in-out select-none ${
             isResizing ? 'bg-[#ED393D]' : 'bg-slate-200 hover:bg-[#ED393D]'
           }`}
           title="Drag to resize, double-click to reset"
@@ -3124,7 +3137,7 @@ export default function KaiCommand() {
           style={{ 
             zIndex: LAYOUT_CONSTANTS.chatZIndex, 
             position: 'relative', 
-            height: isFocusMode ? '100dvh' : 'calc(100vh - var(--topbar-h) - var(--bottomnav-h))',
+            height: isFocusMode ? '100dvh' : premiumCinema ? '100%' : 'calc(100vh - var(--topbar-h) - var(--bottomnav-h))',
             paddingBottom: '0px'
           }}
           onDragEnter={handleDragEnter}
@@ -3154,7 +3167,7 @@ export default function KaiCommand() {
             </div>
           )}
           {/* ENVIRONMENT LAYER - Single clean backdrop for Cinematic mode */}
-          {isCinematic && (
+          {isCinematic && !premiumCinema && (
             <div 
               className="environment-layer pointer-events-none overflow-hidden"
               style={{ 
@@ -3197,7 +3210,7 @@ export default function KaiCommand() {
           {/* CONTENT LAYER - Top Banner - Hidden in Focus Mode for full-screen experience */}
           {!isFocusMode && (
           <div 
-            className={`relative px-6 py-3 border-b flex items-center justify-between ${
+            className={`kai-cinema-topbar relative px-6 py-3 border-b flex items-center justify-between ${
               isCinematic 
                 ? 'border-white/15' 
                 : isDark 
@@ -3218,6 +3231,8 @@ export default function KaiCommand() {
               {isMobile ? 'COMMAND CENTER' : 'COMMAND CENTER • OPERATIONAL STATUS: ACTIVE • ALL SYSTEMS NOMINAL'}
             </p>
             <div className="flex items-center gap-1">
+              {premiumCinema && messages.length>0 && <KaiEnergyOrb state={kaiOrbState} compact />}
+              {premiumHome && <><button type="button" title="Toggle dashboard directives" className="kai-premium-toolbar-btn" onClick={()=>setShowCinemaDirectives(v=>!v)}><Sparkles size={15}/>{showCinemaDirectives?'Overview':'Directives'}</button>{!isMobile&&<button type="button" title="Toggle conversation history" className="kai-premium-toolbar-btn" onClick={()=>setShowCinemaHistory(v=>!v)}><Clock size={15}/>{showCinemaHistory?'Overview':'History'}</button>}</>}
               {/* Mobile: Ops list toggle button */}
               {isMobile && (
                 <button
@@ -3432,7 +3447,7 @@ export default function KaiCommand() {
               paddingRight: '16px',
               boxSizing: 'border-box'
             }}>
-              {messages.length === 0 ? (
+              {showPremiumOverview ? <KaiPremiumHome data={cinemaOverview.data} loading={cinemaOverview.isLoading} error={cinemaOverview.isError} state={kaiOrbState} onPrompt={cinemaPrompt} /> : messages.length === 0 ? (
                 /* Empty State - Kai Greeting - Added top padding to ensure content doesn't touch the top */
                 <div className={`flex flex-col items-center ${isFocusMode ? 'justify-center' : 'justify-center'} ${isCinematic ? 'pt-4' : 'py-8'} transition-all duration-500`}>
                   {/* Shared centered container for header + prompt rail */}
@@ -4077,7 +4092,7 @@ export default function KaiCommand() {
 
           {/* COMPOSER DOCK - Natural flex positioning at bottom of center panel */}
           <div 
-            className="flex justify-center w-full flex-shrink-0 border-t border-white/10"
+            className="kai-cinema-composer flex justify-center w-full flex-shrink-0 border-t border-white/10"
             style={{
               zIndex: LAYOUT_CONSTANTS.composerZIndex,
               paddingBottom: '16px',
@@ -4121,6 +4136,7 @@ export default function KaiCommand() {
               multiple
               className="hidden"
             />
+            {premiumCinema && <KaiVoiceInput onText={value=>setMessageInput(prev=>prev?prev+' '+value:value)} onListening={setCinemaListening} onError={message=>toast.error(message)} />}
             {/* Attachment Button */}
             <Button
               type="button"
@@ -4165,7 +4181,7 @@ export default function KaiCommand() {
               onSubmit={(value, mentions) => {
                 handleSendMessage('submit');
               }}
-              placeholder="Issue directive... Type @ to assign"
+              placeholder={premiumCinema?"Ask KAI anything...":"Issue directive... Type @ to assign"}
               theme={isCinematic ? 'cinematic' : isDark ? 'dark' : 'light'}
               variant="apple"
             />
