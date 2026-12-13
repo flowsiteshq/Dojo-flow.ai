@@ -1,0 +1,61 @@
+export type OrbitStatus = "captured" | "engaged" | "cold";
+export interface OrbitLead {
+  id:number; first_name?:string|null; last_name?:string|null; status?:string;
+  email?:string|null; phone?:string|null; source?:string|null; created_at?:string|Date|null;
+  updated_at?:string|Date|null; pipeline_value?:number|null; [key:string]:unknown;
+}
+export interface OrbitNode {
+  lead:OrbitLead; name:string; status:OrbitStatus; radius:number; angle:number; rate:number;
+}
+export const ORBIT_TILT=.69;
+export const ORB_RADIUS=57;
+export const ORBIT_COLORS:Record<OrbitStatus,string>={captured:"#55eda4",engaged:"#ffda68",cold:"#ff5d70"};
+const ENGAGED=new Set(["attempting_contact","contact_made","contacted","intro_scheduled","offer_presented","trial_presented","nurture","engaged"]);
+const CAPTURED=new Set(["enrolled","converted","captured","won"]);
+export function getOrbitStatus(status?:string):OrbitStatus {
+ const key=(status||"").trim().toLowerCase().replace(/[\s/]+/g,"_");
+ return CAPTURED.has(key)?"captured":ENGAGED.has(key)?"engaged":"cold";
+}
+export function leadName(lead:OrbitLead):string {
+ return [lead.first_name,lead.last_name].filter(Boolean).join(" ").trim()||"Lead #"+lead.id;
+}
+export function stageName(status?:string):string {
+ return (status||"unclassified").replace(/_/g," ").replace(/\b\w/g,c=>c.toUpperCase());
+}
+export function buildOrbit(leads:OrbitLead[]) {
+ const groups:Record<OrbitStatus,OrbitLead[]>={captured:[],engaged:[],cold:[]};
+ const unique=new Map<number,OrbitLead>();
+ for(const l of leads)if(l&&Number.isFinite(l.id))unique.set(l.id,l);
+ for(const l of unique.values())groups[getOrbitStatus(l.status)].push(l);
+ const nodes:OrbitNode[]=[];
+ function allocate(group:OrbitStatus,start:number,gap:number,spacing:number,rate:number) {
+   const list=groups[group].sort((a,b)=>a.id-b.id);
+   let radius=start,index=0,ring=0;
+   const radii:number[]=[];
+   while(index<list.length) {
+     const capacity=Math.max(5,Math.floor(2*Math.PI*radius*ORBIT_TILT/spacing));
+     const count=Math.min(capacity,list.length-index);
+     radii.push(radius);
+     for(let j=0;j<count;j++){
+       const l=list[index+j];
+       const angle=(j/count)*Math.PI*2+ring*.43+(.16*(l.id%7)/7);
+       nodes.push({lead:l,name:leadName(l),status:group,radius,angle,rate:rate*(ring%2===0?1:-.75)});
+     }
+     index+=count;ring++;radius+=gap;
+   }
+   return {radii,last:radii.length?radii[radii.length-1]:start};
+ }
+ const captured=allocate("captured",93,31,28,.025);
+ const engagedStart=Math.max(166,captured.last+65);
+ const engaged=allocate("engaged",engagedStart,41,34,.018);
+ const boundary=Math.max(engaged.last+45,engagedStart+70);
+ const cold=allocate("cold",boundary+60,39,33,0);
+ const extent=Math.max(350,cold.last+47,boundary+110);
+ return {nodes,capturedRings:captured.radii,engagedRings:engaged.radii.length?engaged.radii:[engagedStart,engagedStart+42],boundary,extent,
+ counts:{captured:groups.captured.length,engaged:groups.engaged.length,cold:groups.cold.length}};
+}
+export function positionNode(node:OrbitNode,seconds:number,centerX:number,centerY:number,scale:number) {
+ const angle=node.angle+seconds*node.rate;
+ return {x:centerX+Math.cos(angle)*node.radius*scale,y:centerY+Math.sin(angle)*node.radius*ORBIT_TILT*scale};
+}
+export function clampZoom(value:number) {return Math.max(.65,Math.min(8,value))}

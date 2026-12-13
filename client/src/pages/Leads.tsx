@@ -7,6 +7,8 @@ import HeroPipelineStrip from '@/components/HeroPipelineStrip';
 import PipelineCommandBar from '@/components/PipelineCommandBar';
 import KanbanBoard from '@/components/KanbanBoard';
 import LeadDrawer from '@/components/LeadDrawer'
+import LeadOrbit from '@/components/LeadOrbit'
+import { type OrbitLead } from '@/components/leadOrbitModel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -17,7 +19,9 @@ import {
   Plus,
   Settings,
   Focus,
-  Sparkles
+  Sparkles,
+  Orbit,
+  Columns3
 } from 'lucide-react'
 import LeadSourceSettings from '@/components/LeadSourceSettings'
 import { KaiLeadCaptureSection } from '@/components/KaiLeadCaptureSection'
@@ -60,6 +64,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
   const { theme: currentTheme } = useTheme()
   const isDarkMode = currentTheme === 'dark' || currentTheme === 'cinematic'
   const [searchQuery, setSearchQuery] = useState('')
+  const [viewMode, setViewMode] = useState<'orbit' | 'board'>('orbit')
   const [selectedStage, setSelectedStage] = useState<string | null>(null)
   const [showAddModal, setShowAddModal] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
@@ -79,7 +84,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
   })
 
   // tRPC queries and mutations
-  const { data: leads, isLoading, refetch } = trpc.leads.getByStatus.useQuery()
+  const { data: leads, isLoading, error: leadsError, refetch } = trpc.leads.getByStatus.useQuery()
   const createLead = trpc.leads.create.useMutation({
     onSuccess: () => {
       refetch()
@@ -165,6 +170,32 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
     return { stageCounts: counts, stageValues: values };
   }, [leads]);
 
+  // Both views consume the same tenant-scoped live records and search filters.
+  const filteredLeads = useMemo(() => {
+    const result: Record<string, OrbitLead[]> = {};
+    const query = searchQuery.trim().toLowerCase();
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    for (const [stage, values] of Object.entries((leads || {}) as Record<string, any[]>)) {
+      result[stage] = values.filter(lead => {
+        if (selectedStage && (stageMapping[stage] || stage) !== selectedStage) return false;
+        if (query && ![lead.first_name, lead.last_name, `${lead.first_name || ''} ${lead.last_name || ''}`, lead.email, lead.phone, lead.source].some(value => String(value || '').toLowerCase().includes(query))) return false;
+        const date = new Date(lead.created_at || lead.updated_at);
+        const age = (Date.now() - date.getTime()) / 86400000;
+        if (activeFilter === 'new' && !(date >= today)) return false;
+        if (activeFilter === 'aging' && !(age >= 6)) return false;
+        if (activeFilter === 'alerts' && !(age >= 10)) return false;
+        return true;
+      });
+    }
+    return result;
+  }, [leads, searchQuery, selectedStage, activeFilter]);
+
+  const orbitLeads = useMemo(() => Object.values(filteredLeads).flat(), [filteredLeads]);
+  const openLead = (lead: any) => {
+    setSelectedLead(lead);
+    setIsDrawerOpen(true);
+  };
+
   // Handle Add Lead
   const handleAddLead = () => {
     createLead.mutate({
@@ -224,12 +255,16 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
                   Leads
                 </h1>
                 <p className={`text-sm mt-0.5 ${isDarkMode ? 'text-white/50' : 'text-slate-500'}`}>
-                  Your revenue funnel • Command center
+                  Explore your pipeline as a living lead galaxy
                 </p>
               </div>
-              <div className="flex items-center gap-3 w-full sm:w-auto">
-                {/* Resolve Mode Toggle */}
-                <div className={`flex items-center gap-2 px-3 py-2 rounded-lg ${isDarkMode ? 'bg-white/5' : 'bg-slate-100'}`}>
+              <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+                <div role="group" aria-label="Lead view" className={`flex rounded-xl p-1 ${isDarkMode ? "bg-white/5" : "bg-slate-100"}`}>
+                  <button type="button" aria-pressed={viewMode==="orbit"} onClick={() => setViewMode("orbit")} className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg ${viewMode==="orbit" ? "bg-[#12243b] text-white" : isDarkMode ? "text-white/70" : "text-slate-600"}`}><Orbit size={15}/> Orbit</button>
+                  <button type="button" aria-pressed={viewMode==="board"} onClick={() => setViewMode("board")} className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg ${viewMode==="board" ? "bg-[#12243b] text-white" : isDarkMode ? "text-white/70" : "text-slate-600"}`}><Columns3 size={15}/> Board</button>
+                </div>
+                {/* Resolve Mode Toggle — legacy board tools */}
+                {viewMode === "board" && <div className={`flex items-center gap-2 px-3 py-2 rounded-lg ${isDarkMode ? 'bg-white/5' : 'bg-slate-100'}`}>
                   <Focus className={`w-4 h-4 ${isResolveMode ? 'text-[#E53935]' : isDarkMode ? 'text-white/40' : 'text-slate-400'}`} />
                   <span className={`text-xs font-medium ${isDarkMode ? 'text-white/60' : 'text-slate-500'}`}>Resolve</span>
                   <Switch
@@ -237,7 +272,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
                     onCheckedChange={setIsResolveMode}
                     className="data-[state=checked]:bg-[#E53935]"
                   />
-                </div>
+                </div>}
                 
                 <Button 
                   onClick={() => setShowSettings(true)} 
@@ -260,8 +295,8 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
           </div>
         </div>
 
-        {/* HERO: Pipeline Strip */}
-        <div className={`${isDarkMode ? 'bg-gradient-to-b from-[#111111] to-[#0A0A0A]' : 'bg-gradient-to-b from-white to-slate-50'}`}>
+        {/* Legacy pipeline controls remain available in the board view. */}
+        {viewMode === "board" && <><div className={`${isDarkMode ? 'bg-gradient-to-b from-[#111111] to-[#0A0A0A]' : 'bg-gradient-to-b from-white to-slate-50'}`}>
           <div className="max-w-[1600px] mx-auto">
             {isLoading ? (
               <div className="px-6 py-6">
@@ -301,6 +336,8 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
             />
           )}
         </div>
+
+        </>}
 
         {/* Search Bar */}
         <div className="max-w-[1600px] mx-auto px-4 md:px-6 py-4">
@@ -348,7 +385,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
         </div>
 
         {/* Kai Insight Banner */}
-        {stats.aging > 0 && (
+        {viewMode === "board" && stats.aging > 0 && (
           <div className="max-w-[1600px] mx-auto px-4 md:px-6 pb-4">
             <div className={`
               flex items-center gap-3 px-4 py-3 rounded-xl
@@ -372,8 +409,8 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
           </div>
         )}
 
-        {/* Kanban Board */}
-        <div className="max-w-[1600px] mx-auto">
+        {/* Main view: interactive orbit, with the existing Kanban available on demand. */}
+        {leadsError ? <div className="max-w-[1600px] mx-auto px-6 py-12 text-center"><p className="text-foreground">Unable to load your leads. Your roster may not be empty.</p><Button variant="outline" className="mt-3" onClick={() => void refetch()}>Retry loading leads</Button></div> : viewMode === "orbit" ? <div className="max-w-[1600px] mx-auto px-3 md:px-6 pb-8">{isLoading ? <Skeleton className="h-[570px] w-full rounded-2xl"/> : <LeadOrbit leads={orbitLeads} onLeadClick={openLead} onAddLead={() => setShowAddModal(true)}/>}</div> : <div className="max-w-[1600px] mx-auto">
           {isLoading ? (
             <div className="px-6 pb-8">
               <div className="flex gap-4 overflow-x-auto">
@@ -387,7 +424,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
             </div>
           ) : (
             <KanbanBoard
-              leads={leads || {}}
+              leads={filteredLeads as any}
               selectedStage={selectedStage}
               isDarkMode={isDarkMode}
               onLeadClick={(lead) => {
@@ -411,6 +448,8 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
             />
           )}
         </div>
+
+        }
 
         {/* Kai Chat Lead Capture Section */}
         {!isLoading && leads && (
@@ -443,7 +482,7 @@ export default function Leads({ onLogout, theme, toggleTheme }: { onLogout: () =
 
         {/* Add Lead Modal */}
         {showAddModal && (
-          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[3000] p-4">
             <div className={`w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden ${isDarkMode ? 'bg-[#1A1A1C]' : 'bg-white'}`}>
               <div className={`px-6 py-5 border-b ${isDarkMode ? 'border-white/10' : 'border-slate-100'}`}>
                 <h2 className={`text-xl font-semibold ${isDarkMode ? 'text-white' : 'text-slate-800'}`}>
