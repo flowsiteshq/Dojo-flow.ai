@@ -363,7 +363,7 @@ export default function KaiCommand() {
   const [currentSpeechMessageId, setCurrentSpeechMessageId] = useState<string | null>(null);
   
   // Fullscreen and Add Staff state
-  const [isFullScreen, setIsFullScreen] = useState(false);
+
   const [showAddStaffModal, setShowAddStaffModal] = useState(false);
   const idleTimerRef = useRef<NodeJS.Timeout | null>(null);
   
@@ -1116,8 +1116,7 @@ export default function KaiCommand() {
 
   // Handle fullscreen toggle
   const handleFullScreen = () => {
-    setIsFullScreen(!isFullScreen);
-    toast.success(isFullScreen ? 'Exited full screen' : 'Entered full screen mode');
+    void toggleFullscreen();
   };
 
   // Handle add staff to conversation
@@ -2894,11 +2893,11 @@ export default function KaiCommand() {
       
       <div ref={containerRef} className={`kai-command-page w-full overflow-hidden ${getKaiCommandBgClass()} ${!isDark && !isCinematic && !isFocusMode ? 'kaiLightCommandCenter' : ''} ${isCinematic ? 'brightness-[0.85]' : ''} ${isFocusMode ? 'focus-mode fixed inset-0 z-50' : ''} transition-all duration-500 ease-in-out`} style={{
         display: 'grid',
-        height: 'calc(100vh - var(--topbar-h, 56px))',
-        maxHeight: 'calc(100vh - var(--topbar-h, 56px))',
+        height: isFocusMode ? '100dvh' : 'calc(100vh - var(--topbar-h, 56px))',
+        maxHeight: isFocusMode ? '100dvh' : 'calc(100vh - var(--topbar-h, 56px))',
         gridTemplateColumns: managementPanelOpen 
-          ? `${isFocusMode ? 0 : effectiveCommandWidth}px ${effectiveCommandWidth === 0 ? '0px' : '8px'} minmax(${isMobile ? '100%' : '520px'}, 1fr) ${isMobile ? '0px' : 'clamp(360px, 30vw, 520px)'}`
-          : `${isFocusMode ? 0 : effectiveCommandWidth}px ${effectiveCommandWidth === 0 ? '0px' : '8px'} 1fr`,
+          ? `${isFocusMode ? 0 : effectiveCommandWidth}px ${isFocusMode || effectiveCommandWidth === 0 ? '0px' : '8px'} minmax(${isMobile ? '100%' : '520px'}, 1fr) ${isMobile ? '0px' : 'clamp(360px, 30vw, 520px)'}`
+          : `${isFocusMode ? 0 : effectiveCommandWidth}px ${isFocusMode || effectiveCommandWidth === 0 ? '0px' : '8px'} 1fr`,
         gridAutoFlow: 'column',
         transition: 'grid-template-columns 0.3s ease-in-out'
       }}>
@@ -3125,7 +3124,7 @@ export default function KaiCommand() {
           style={{ 
             zIndex: LAYOUT_CONSTANTS.chatZIndex, 
             position: 'relative', 
-            height: 'calc(100vh - var(--topbar-h) - var(--bottomnav-h))',
+            height: isFocusMode ? '100dvh' : 'calc(100vh - var(--topbar-h) - var(--bottomnav-h))',
             paddingBottom: '0px'
           }}
           onDragEnter={handleDragEnter}
@@ -3347,8 +3346,8 @@ export default function KaiCommand() {
                 variant="ghost" 
                 size="icon" 
                 onClick={handleFullScreen}
-                className={`h-8 w-8 ${isFullScreen ? (isCinematic ? 'bg-[rgba(255,255,255,0.2)]' : isDark ? 'bg-[rgba(255,255,255,0.15)]' : 'bg-slate-200') : ''} ${isCinematic ? 'hover:bg-[rgba(255,255,255,0.15)]' : isDark ? 'hover:bg-[rgba(255,255,255,0.08)]' : ''}`}
-                title={isFullScreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+                className={`h-8 w-8 ${isFullscreen ? (isCinematic ? 'bg-[rgba(255,255,255,0.2)]' : isDark ? 'bg-[rgba(255,255,255,0.15)]' : 'bg-slate-200') : ''} ${isCinematic ? 'hover:bg-[rgba(255,255,255,0.15)]' : isDark ? 'hover:bg-[rgba(255,255,255,0.08)]' : ''}`}
+                title={isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
               >
                 <Maximize2 className={`w-4 h-4 ${isCinematic ? 'text-white' : isDark ? 'text-[rgba(255,255,255,0.55)]' : 'text-slate-500'}`} />
               </Button>

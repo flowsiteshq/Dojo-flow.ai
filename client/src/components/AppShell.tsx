@@ -56,7 +56,7 @@ interface AppShellProps {
 export default function AppShell({ children, hideBottomNav = false, hideHeader = false }: AppShellProps) {
   const location = useLocation()
   const { theme } = useTheme()
-  const { isFocusMode, toggleFocusMode, showOverlay, isEntering, showEscHint } = useFocusMode()
+  const { isFocusMode, isFullscreen, fullscreenNotice, toggleFocusMode, showOverlay, isEntering, showEscHint } = useFocusMode()
   
   const isDark = theme === 'dark'
   const isCinematic = theme === 'cinematic'
@@ -109,15 +109,16 @@ export default function AppShell({ children, hideBottomNav = false, hideHeader =
   return (
     <KaiTutorialProvider>
     <KaiBarProvider>
-      <div className="app-shell min-h-screen flex flex-col">
+      <div className={`app-shell min-h-screen flex flex-col ${isFocusMode ? "df-immersive-focus" : ""}`} style={isFocusMode ? ({ "--topbar-h": "0px", "--bottomnav-h": "0px", "--bottom-nav-height": "0px", minHeight: "100dvh" } as React.CSSProperties) : undefined}>
         {/* Universal Top Header */}
-        {!hideHeader && <CommandHeader title="Operations" isDarkMode={isDark} />}
+        {!hideHeader && !isFocusMode && <CommandHeader title="Operations" isDarkMode={isDark} />}
         
         {/* Main Content - with bottom padding for fixed nav and KaiBar (on /kai route only) */}
         <main 
           className="flex-1"
           style={{
-            paddingBottom: '0px'
+            paddingBottom: '0px',
+            minHeight: isFocusMode ? '100dvh' : undefined
           }}
         >
           {children}
@@ -286,6 +287,15 @@ export default function AppShell({ children, hideBottomNav = false, hideHeader =
         }}
       />
 
+        {/* A reliable escape hatch even on touch devices or blocked native fullscreen. */}
+        {isFocusMode && !showOverlay && (
+          <div style={{position:'fixed', top:'max(16px, env(safe-area-inset-top))', right:'max(16px, env(safe-area-inset-right))', zIndex:9999, display:'flex', alignItems:'flex-end', flexDirection:'column', gap:6, maxWidth:'calc(100vw - 32px)'}}>
+            <button type="button" onClick={toggleFocusMode} aria-label="Exit Focus Mode" title="Exit Focus Mode (Esc)" style={{display:'flex',alignItems:'center',gap:7,padding:'8px 12px',borderRadius:999,color:'#fff',background:'rgba(14,20,30,.82)',border:'1px solid rgba(255,255,255,.22)',fontSize:12,fontWeight:600,backdropFilter:'blur(12px)',cursor:'pointer'}}>
+              <EyeOff size={15} /> Exit focus <span style={{opacity:.62}}>Esc</span>
+            </button>
+            {!isFullscreen && fullscreenNotice && <span role="status" style={{maxWidth:280,padding:'8px 11px',borderRadius:8,fontSize:11,lineHeight:1.4,color:'#e4e7ed',background:'rgba(14,20,30,.9)'}}>{fullscreenNotice}</span>}
+          </div>
+        )}
         {/* ESC Hint Label */}
         <EscHintLabel show={showEscHint} />
       </div>
