@@ -589,6 +589,28 @@
 .school-space .school-metrics > button[aria-pressed="true"] {
   background: var(--sw-soft);
 }
+.school-toolbar label.school-line {
+  cursor: pointer;
+  min-height: 40px;
+}
+.school-toolbar label.school-line input[type="checkbox"] {
+  accent-color: var(--sw-accent);
+  width: 16px;
+  height: 16px;
+}
+@media (min-width: 801px) and (max-width: 1110px) {
+  .school-report-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.school-report-metrics > a:last-child:nth-child(5) {
+  grid-column-end: -1;
+}
+@media (max-width: 1110px) {
+  .school-report-metrics > a:last-child:nth-child(5) {
+    grid-column-start: span 2;
+  }
+}
 .school-space .school-search input::placeholder {
   color: var(--sw-muted);
   opacity: 1;

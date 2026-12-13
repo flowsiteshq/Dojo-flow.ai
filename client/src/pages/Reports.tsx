@@ -24,13 +24,32 @@ export default function Reports() {
   const follow = params.get("view") === "attendance";
   const [days, setDays] = useState<7 | 30 | 90>(30),
     [metric, setMetric] = useState<keyof typeof series>("attended");
-  const report = trpc.dashboard.schoolReport.useQuery({ days }),
+  const [includeSamples, setIncludeSamples] = useState(false);
+  const report = trpc.dashboard.schoolReport.useQuery(
+      { days },
+      {
+        refetchOnMount: "always",
+        refetchOnWindowFocus: "always",
+      }
+    ),
     roster = trpc.students.getAnalytics.useQuery(undefined, {
       enabled: !follow,
     });
   const data = report.data,
-    rows = data?.days ?? [],
+    counts = data?.leadCounts,
+    hasSamples = (counts?.samples ?? 0) > 0,
+    showSamples = includeSamples && hasSamples,
+    rows = (data?.days ?? []).map(row => ({
+      ...row,
+      leads:
+        showSamples && row.leads !== null
+          ? row.leads + (row.sampleLeads ?? 0)
+          : row.leads,
+    })),
     now = roster.data;
+  const leadLabel = showSamples
+    ? "New leads (including samples)"
+    : "New leads (excluding samples)";
   const max = Math.max(...rows.map(r => r[metric] ?? 0), 0);
   const sum = (k: keyof typeof cols) =>
     rows[0]?.[k] == null
@@ -46,7 +65,7 @@ export default function Reports() {
     if (!data || !rows.length) return;
     // Only generated dates, numeric aggregates and fixed column names are exported.
     const content = [
-      ["Date (UTC)", ...keys.map(k => cols[k])],
+      ["Date (UTC)", ...keys.map(k => (k === "leads" ? leadLabel : cols[k]))],
       ...rows.map(r => [r.day, ...keys.map(k => r[k] ?? "")]),
     ]
       .map(r => r.join(","))
@@ -104,16 +123,28 @@ export default function Reports() {
             Attendance
           </button>
         </div>
-        <div className="school-tabs" role="group" aria-label="Date range">
-          {([7, 30, 90] as const).map(n => (
-            <button
-              aria-pressed={n === days}
-              key={n}
-              onClick={() => setDays(n)}
-            >
-              {n} days
-            </button>
-          ))}
+        <div className="school-line">
+          {hasSamples && (
+            <label className="school-line school-muted">
+              <input
+                type="checkbox"
+                checked={includeSamples}
+                onChange={event => setIncludeSamples(event.target.checked)}
+              />
+              Include samples in activity
+            </label>
+          )}
+          <div className="school-tabs" role="group" aria-label="Date range">
+            {([7, 30, 90] as const).map(n => (
+              <button
+                aria-pressed={n === days}
+                key={n}
+                onClick={() => setDays(n)}
+              >
+                {n} days
+              </button>
+            ))}
+          </div>
         </div>
       </div>
       <QueryState
@@ -135,7 +166,48 @@ export default function Reports() {
                 </button>
               </div>
             )}
-            <div className="school-metrics">
+            <div
+              className={
+                follow
+                  ? "school-metrics"
+                  : "school-metrics school-report-metrics"
+              }
+            >
+              {!follow && (
+                <>
+                  <Link to="/leads">
+                    <span>Total leads</span>
+                    <strong>
+                      {counts?.total.toLocaleString("en-US") ?? "—"}
+                    </strong>
+                    <small>
+                      All time
+                      {counts?.samples
+                        ? " · " +
+                          counts.samples.toLocaleString("en-US") +
+                          (counts.samples === 1 ? " sample" : " samples")
+                        : ""}{" "}
+                      →
+                    </small>
+                  </Link>
+                  <button
+                    onClick={() => setMetric("leads")}
+                    aria-pressed={metric === "leads"}
+                  >
+                    <span>New leads · {days} days</span>
+                    <strong>
+                      {sum("leads")?.toLocaleString("en-US") ?? "—"}
+                    </strong>
+                    <small>
+                      {hasSamples
+                        ? showSamples
+                          ? "Includes samples"
+                          : "Excludes samples"
+                        : "View daily activity"}
+                    </small>
+                  </button>
+                </>
+              )}
               <button
                 onClick={() => {
                   setMetric("attended");
@@ -168,11 +240,6 @@ export default function Reports() {
                     <span>New students</span>
                     <strong>{sum("members") ?? "—"}</strong>
                     <small>View roster →</small>
-                  </Link>
-                  <Link to="/leads">
-                    <span>New leads</span>
-                    <strong>{sum("leads") ?? "—"}</strong>
-                    <small>Excludes orbit samples →</small>
                   </Link>
                   {data.canManage && (
                     <div>
@@ -319,7 +386,9 @@ export default function Reports() {
                     <tr>
                       <th>Date (UTC)</th>
                       {keys.map(k => (
-                        <th key={k}>{cols[k]}</th>
+                        <th key={k}>
+                          {k === "leads" && hasSamples ? leadLabel : cols[k]}
+                        </th>
                       ))}
                     </tr>
                   </thead>

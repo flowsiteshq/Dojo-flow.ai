@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { and, count, eq, gte, lt, ne, or, isNull, sql } from "drizzle-orm";
+import { and, count, eq, gte, lt, sql } from "drizzle-orm";
 import {
   leads,
   studentAttendance,
@@ -23,7 +23,12 @@ export const schoolReport = schoolReader
       until = date(1);
     const attendanceDay = sql<string>`date_format(${studentAttendance.classDate},'%Y-%m-%d')`;
     const enrolledDay = sql<string>`date_format(${students.createdAt},'%Y-%m-%d')`;
-    const leadsDay = sql<string>`date_format(${leads.createdAt},'%Y-%m-%d')`;
+    // Match leads.getByStatus: all records in this school, across every stage.
+    // Keep out-of-period records in one bucket for the total, not the chart.
+    const leadsDay = sql<string | null>`case
+      when ${leads.createdAt} >= ${start} and ${leads.createdAt} < ${until}
+      then date_format(${leads.createdAt},'%Y-%m-%d') end`.as("lead_day");
+    const sampleSource = "Fictitious - Lead Orbit Test";
     // Failed sources must remain unavailable, not appear as zero.
     const safe = async <T>(query: PromiseLike<T>) => {
       try {
@@ -66,20 +71,16 @@ export const schoolReport = schoolReader
       ),
       safe(
         db
-          .select({ day: leadsDay, n: count() })
+          .select({
+            day: leadsDay,
+            n: count(),
+            samples: count(
+              sql`case when ${leads.source} = ${sampleSource} then 1 end`
+            ),
+          })
           .from(leads)
-          .where(
-            and(
-              eq(leads.organizationId, org),
-              gte(leads.createdAt, start),
-              lt(leads.createdAt, until),
-              or(
-                isNull(leads.source),
-                ne(leads.source, "Fictitious - Lead Orbit Test")
-              )
-            )
-          )
-          .groupBy(leadsDay)
+          .where(eq(leads.organizationId, org))
+          .groupBy(({ day }) => day)
       ),
       canManage
         ? safe(
@@ -100,14 +101,27 @@ export const schoolReport = schoolReader
     ]);
     const totals = (rows: typeof joined) =>
       new Map((rows || []).map(v => [v.day, Number(v.n)]));
-    const newMembers = totals(joined),
-      newLeads = totals(prospects);
+    const newMembers = totals(joined);
+    const leadCounts = prospects === null ? null : { total: 0, samples: 0 };
+    const newLeads = new Map<string, number>();
+    const newSamples = new Map<string, number>();
+    if (leadCounts && prospects) {
+      for (const row of prospects) {
+        leadCounts.total += row.n;
+        leadCounts.samples += row.samples;
+        if (row.day !== null) {
+          newLeads.set(row.day, row.n - row.samples);
+          newSamples.set(row.day, row.samples);
+        }
+      }
+    }
     const statuses = new Map(
       (attendance || []).map(r => [r.day + ":" + r.status, Number(r.n)])
     );
     return {
       start,
       end: date(0),
+      leadCounts,
       canManage,
       paid: tuition ? Number(tuition[0]?.n ?? 0) : null,
       available: {
@@ -121,6 +135,7 @@ export const schoolReport = schoolReader
           day,
           members: joined ? (newMembers.get(day) ?? 0) : null,
           leads: prospects ? (newLeads.get(day) ?? 0) : null,
+          sampleLeads: prospects ? (newSamples.get(day) ?? 0) : null,
           attended: attendance ? (statuses.get(day + ":attended") ?? 0) : null,
           missed: attendance ? (statuses.get(day + ":missed") ?? 0) : null,
           excused: attendance ? (statuses.get(day + ":excused") ?? 0) : null,
