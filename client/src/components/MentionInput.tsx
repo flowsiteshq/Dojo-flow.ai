@@ -76,7 +76,7 @@ export const MentionInput = forwardRef<MentionInputRef, MentionInputProps>(({
     { enabled: showSuggestions && searchQuery.length > 0 }
   );
 
-  // Fetch classes for bulk messaging
+  // Fetch classes for context
   const { data: classesData } = trpc.messaging.getClassesForMention.useQuery(
     { search: searchQuery },
     { enabled: showSuggestions && searchQuery.length > 0 }
@@ -100,17 +100,17 @@ export const MentionInput = forwardRef<MentionInputRef, MentionInputProps>(({
   }
 
   // Students group
-  if (studentsData?.students && studentsData.students.length > 0) {
+  if (studentsData?.length) {
     suggestionGroups.push({
       title: 'Students',
       type: 'student',
-      items: studentsData.students.map((student: any) => ({
+      items: studentsData.map(student => ({
         type: 'student' as const,
         id: student.id,
-        displayName: student.name || `${student.firstName} ${student.lastName}`,
-        avatar: student.photoUrl,
+        displayName: `${student.firstName} ${student.lastName}`,
+        avatar: student.photoUrl ?? undefined,
         subtitle: student.email || '',
-        beltRank: student.beltRank || 'White',
+        beltRank: student.beltRank || undefined,
         role: 'Student',
       }))
     });
@@ -132,7 +132,7 @@ export const MentionInput = forwardRef<MentionInputRef, MentionInputProps>(({
     });
   }
 
-  // Classes group (for bulk messaging)
+  // Classes group (for context)
   if (classesData?.classes && classesData.classes.length > 0) {
     suggestionGroups.push({
       title: 'Classes',
@@ -203,7 +203,7 @@ export const MentionInput = forwardRef<MentionInputRef, MentionInputProps>(({
   }, [value, cursorPosition, mentions, onChange]);
 
   // Handle keyboard navigation
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!showSuggestions) {
       // ChatGPT-style input: Enter submits form, Shift+Enter creates newline
       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {

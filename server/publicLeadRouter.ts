@@ -1,241 +1,119 @@
-import { publicProcedure, router } from "./_core/trpc";
+import { and, eq, or } from "drizzle-orm";
 import { z } from "zod";
-import * as bcrypt from "bcryptjs";
+import { TRPCError } from "@trpc/server";
+import { kiosks, leads, locations, organizations } from "../drizzle/schema";
+import { publicProcedure, router } from "./_core/trpc";
+import { getDb } from "./db";
+import { introFields, schoolInput } from "./growthRules";
+import { triggerAutomation } from "./services/automationEngine";
 
-/**
- * Public Lead Router
- * 
- * This router provides public API endpoints for website lead submissions.
- * Websites authenticate using email/password and submit leads that get
- * routed to their organization's lead pipeline.
- */
+const rate = new Map<string, { until: number; count: number }>();
+export function checkIntakeRate(ip: string) {
+  const now = Date.now();
+  if (rate.size >= 5000) for (const [key, item] of rate) if (item.until <= now) rate.delete(key);
+  const prev = rate.get(ip);
+  const current = prev && prev.until > now ? prev : { until: now + 60_000, count: 0 };
+  if ((!prev && rate.size >= 5000) || ++current.count > 15)
+    throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Please wait a minute before trying again." });
+  rate.set(ip, current);
+}
+function unavailable(): never {
+  throw new TRPCError({
+    code: "NOT_FOUND",
+    message: "We could not confirm this school. Ask the front desk for a current link.",
+  });
+}
+export async function resolveSchool(input: z.infer<typeof schoolInput>) {
+  const db = await getDb();
+  if (!db)
+    throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "School directory unavailable. Please try again." });
+  let org = input.org,
+    location = input.location;
+  if (input.slug) {
+    const candidates = await db
+      .select({ org: kiosks.organizationId, location: kiosks.locationId, active: kiosks.isActive })
+      .from(kiosks)
+      .where(and(eq(kiosks.slug, input.slug), org ? eq(kiosks.organizationId, org) : undefined))
+      .limit(2);
+    if (candidates.length) {
+      if (candidates.length !== 1 || candidates[0].active !== 1 || (location && location !== candidates[0].location))
+        unavailable();
+      org = candidates[0].org;
+      location = candidates[0].location;
+    } else {
+      const sites = await db
+        .select({ id: locations.id })
+        .from(locations)
+        .where(
+          and(
+            or(eq(locations.slug, input.slug), and(eq(locations.kioskSlug, input.slug), eq(locations.kioskEnabled, 1))),
+            org ? eq(locations.organizationId, org) : undefined,
+            eq(locations.isActive, 1)
+          )
+        )
+        .limit(2);
+      if (sites.length !== 1 || (location && location !== sites[0].id)) unavailable();
+      location = sites[0].id;
+    }
+  }
+  let locationName: string | null = null;
+  if (location) {
+    const [site] = await db
+      .select({ name: locations.name, org: locations.organizationId })
+      .from(locations)
+      .where(
+        and(eq(locations.id, location), eq(locations.isActive, 1), org ? eq(locations.organizationId, org) : undefined)
+      )
+      .limit(1);
+    if (!site?.org) unavailable();
+    locationName = site.name;
+    org = site.org;
+  }
+  if (!org) unavailable();
+  const [school] = await db
+    .select({ name: organizations.name, state: organizations.subscriptionStatus })
+    .from(organizations)
+    .where(eq(organizations.id, org))
+    .limit(1);
+  if (!school || ["inactive", "cancelled"].includes(school.state)) unavailable();
+  return { org, location: location ?? null, name: school.name, locationName };
+}
+type Attribution = Partial<
+  Record<"source" | "utmSource" | "utmMedium" | "utmCampaign" | "utmContent" | "utmTerm", string>
+>;
+export async function captureInterest(input: z.infer<typeof introFields>, attribution: Attribution = {}) {
+  const school = await resolveSchool(input);
+  const db = await getDb();
+  if (!db) throw new Error("Unable to save this inquiry.");
+  const record = {
+    ...attribution,
+    firstName: input.firstName,
+    lastName: input.lastName,
+    phone: input.phone || null,
+    email: input.email || null,
+    organizationId: school.org,
+    locationId: school.location,
+    source: attribution.source || input.source,
+    interestedProgram: input.program || null,
+    stage: "new" as const,
+    status: "New Lead" as const,
+    message: input.message || null,
+    notes: input.message || null,
+  };
+  const [result] = await db.insert(leads).values(record);
+  if (!result.insertId) throw new Error("No confirmation was returned. Contact the front desk before retrying.");
+  // A task failure must never ask a visitor to re-submit a committed request.
+  try {
+    await triggerAutomation("new_lead", "lead", result.insertId);
+  } catch {
+    console.warn("Follow-up task could not be queued for a newly recorded inquiry.");
+  }
+  return { success: true as const };
+}
 export const publicLeadRouter = router({
-  /**
-   * Submit a lead from a website
-   * 
-   * Authentication: Email + Password (from the dojo account)
-   * Returns: Lead ID and confirmation
-   * 
-   * Lead Categorization:
-   * - If appointment is set → "Intro Scheduled" status
-   * - If no appointment → "New Lead" status
-   */
-  submitLead: publicProcedure
-    .input(z.object({
-      // Authentication
-      email: z.string().email('Invalid email format'),
-      password: z.string().min(1, 'Password is required'),
-      
-      // Lead Information
-      firstName: z.string().min(1, 'First name is required'),
-      lastName: z.string().min(1, 'Last name is required'),
-      phone: z.string().min(1, 'Phone number is required'),
-      programInterest: z.string().min(1, 'Program interest is required'),
-      
-      // Appointment (optional)
-      appointmentDate: z.string().optional(), // ISO 8601 format: YYYY-MM-DDTHH:mm:ss
-      appointmentTime: z.string().optional(), // HH:mm format
-      
-      // Additional info
-      message: z.string().optional(),
-      source: z.string().default('Website Chatbot'),
-    }))
-    .mutation(async ({ input }) => {
-      const { getDb } = await import("./db");
-      const { users, leads } = await import("../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-      
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      // Step 1: Authenticate user with email/password
-      const [user] = await db.select().from(users).where(eq(users.email, input.email));
-      
-      if (!user) {
-        throw new Error('Invalid email or password');
-      }
-      
-      // Verify password
-      const isPasswordValid = await bcrypt.compare(input.password, user.passwordHash || '');
-      if (!isPasswordValid) {
-        throw new Error('Invalid email or password');
-      }
-      
-      // Step 2: Get user's organization
-      const { organization_users } = await import("../drizzle/schema");
-      const [orgUser] = await db.select().from(organization_users)
-        .where(eq(organization_users.userId, user.id));
-      
-      if (!orgUser) {
-        throw new Error('User does not have an associated organization');
-      }
-      
-      const organizationId = orgUser.organizationId;
-      
-      // Step 3: Determine lead status based on appointment
-      let leadStatus = 'New Lead';
-      let appointmentDateTime: string | null = null;
-      
-      if (input.appointmentDate && input.appointmentTime) {
-        leadStatus = 'Intro Scheduled';
-        // Combine date and time into ISO format
-        appointmentDateTime = `${input.appointmentDate}T${input.appointmentTime}:00`;
-      }
-      
-      // Step 4: Create the lead
-      const leadNotes = [
-        input.message ? `Message: ${input.message}` : null,
-        input.appointmentDate && input.appointmentTime ? `Appointment: ${input.appointmentDate} at ${input.appointmentTime}` : null,
-      ].filter(Boolean).join('\n');
-      
-      const result = await db.insert(leads).values({
-        firstName: input.firstName,
-        lastName: input.lastName,
-        email: input.email,
-        phone: input.phone,
-        status: leadStatus,
-        source: input.source,
-        interestedProgram: input.programInterest,
-        notes: leadNotes || null,
-        organizationId: organizationId,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        leadScore: 50, // Default lead score
-      });
-      
-      const leadId = result.insertId;
-      
-      // Step 5: If appointment is set, store the appointment datetime
-      // (This would be stored in a separate appointments table if you have one)
-      // For now, we're storing it in the notes field
-      
-      // Step 6: Trigger automation for new lead (async, don't wait)
-      if (leadId) {
-        const { triggerAutomation } = await import("./services/automationEngine");
-        triggerAutomation("new_lead", "lead", Number(leadId)).catch((err) => {
-          console.error('[Public Lead] Automation trigger error:', err);
-        });
-      }
-      
-      return {
-        success: true,
-        leadId: leadId,
-        status: leadStatus,
-        message: leadStatus === 'Intro Scheduled' 
-          ? `Lead created successfully. Appointment scheduled for ${input.appointmentDate} at ${input.appointmentTime}`
-          : 'Lead created successfully. Your inquiry has been received.',
-      };
-    }),
-
-  /**
-   * Get available appointment slots for a program
-   * 
-   * This endpoint returns available time slots from the dojo's calendar
-   * for a specific program, allowing the chatbot to show available times.
-   */
-  getAvailableSlots: publicProcedure
-    .input(z.object({
-      email: z.string().email('Invalid email format'),
-      password: z.string().min(1, 'Password is required'),
-      programId: z.number().optional(),
-      date: z.string().optional(), // YYYY-MM-DD format
-    }))
-    .query(async ({ input }) => {
-      const { getDb } = await import("./db");
-      const { users, classes } = await import("../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-      
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      // Authenticate user
-      const [user] = await db.select().from(users).where(eq(users.email, input.email));
-      
-      if (!user) {
-        throw new Error('Invalid email or password');
-      }
-      
-      const isPasswordValid = await bcrypt.compare(input.password, user.passwordHash || '');
-      if (!isPasswordValid) {
-        throw new Error('Invalid email or password');
-      }
-      
-      // Get user's organization
-      const { organization_users } = await import("../drizzle/schema");
-      const [orgUser] = await db.select().from(organization_users)
-        .where(eq(organization_users.userId, user.id));
-      
-      if (!orgUser) {
-        throw new Error('User does not have an associated organization');
-      }
-      
-      // Get available classes/slots for the organization
-      // This is a simplified version - you may need to adjust based on your actual schema
-      const organizationId = orgUser.organizationId;
-      
-      // For now, return a default set of available times
-      // In a real implementation, you would query the classes table and find available slots
-      const availableSlots = [
-        { time: '09:00', label: '9:00 AM' },
-        { time: '10:00', label: '10:00 AM' },
-        { time: '14:00', label: '2:00 PM' },
-        { time: '16:00', label: '4:00 PM' },
-        { time: '18:00', label: '6:00 PM' },
-        { time: '19:00', label: '7:00 PM' },
-      ];
-      
-      return {
-        success: true,
-        slots: availableSlots,
-        message: 'Available appointment slots retrieved successfully',
-      };
-    }),
-
-  /**
-   * Validate credentials (for chatbot to verify authentication)
-   */
-  validateCredentials: publicProcedure
-    .input(z.object({
-      email: z.string().email('Invalid email format'),
-      password: z.string().min(1, 'Password is required'),
-    }))
-    .query(async ({ input }) => {
-      const { getDb } = await import("./db");
-      const { users } = await import("../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-      
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      try {
-        const [user] = await db.select().from(users).where(eq(users.email, input.email));
-        
-        if (!user) {
-          return { valid: false, message: 'Invalid email or password' };
-        }
-        
-        const isPasswordValid = await bcrypt.compare(input.password, user.passwordHash || '');
-        if (!isPasswordValid) {
-          return { valid: false, message: 'Invalid email or password' };
-        }
-        
-        // Verify organization exists
-        const { organization_users } = await import("../drizzle/schema");
-        const [orgUser] = await db.select().from(organization_users)
-          .where(eq(organization_users.userId, user.id));
-        
-        if (!orgUser) {
-          return { valid: false, message: 'User does not have an associated organization' };
-        }
-        
-        return {
-          valid: true,
-          message: 'Credentials are valid',
-          organizationId: orgUser.organizationId,
-        };
-      } catch (error) {
-        console.error('[Public Lead] Validation error:', error);
-        return { valid: false, message: 'An error occurred during validation' };
-      }
-    }),
+  getSchool: publicProcedure.input(schoolInput).query(({ input }) => resolveSchool(input)),
+  requestIntro: publicProcedure.input(introFields).mutation(async ({ ctx, input }) => {
+    checkIntakeRate(ctx.req.ip || "unknown");
+    return captureInterest(input);
+  }),
 });

@@ -1,286 +1,144 @@
 import { z } from "zod";
-import { publicProcedure, router } from "./_core/trpc.js";
 import { TRPCError } from "@trpc/server";
-import { getDb } from "./db.js";
+import { desc, eq } from "drizzle-orm";
+import { protectedProcedure, router } from "./_core/trpc";
 import {
+  locations,
   onboardingProgress,
   organizations,
   organizationUsers,
   users,
-} from "../drizzle/schema.js";
-import { eq } from "drizzle-orm";
+} from "../drizzle/schema";
 
-/**
- * Onboarding Router
- * Manages owner onboarding wizard progress and workspace creation
- */
+const school = z.object({
+  schoolName: z.string().trim().min(1).max(200),
+  address: z.string().trim().max(500).optional(),
+  city: z.string().trim().max(100).optional(),
+  state: z.string().trim().max(50).optional(),
+  zipCode: z.string().trim().max(20).optional(),
+  timezone: z
+    .string()
+    .max(100)
+    .refine(value => {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: value });
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Select a valid time zone"),
+});
 
+const personal = protectedProcedure
+  .input(z.object({ userId: z.number().int().positive() }))
+  .use(({ ctx, input, next }) => {
+    if (input.userId !== ctx.user.id)
+      throw new TRPCError({ code: "FORBIDDEN" });
+    if (!ctx.db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+    return next({ ctx: { db: ctx.db } });
+  });
+
+function readSchool(raw?: string | null) {
+  if (!raw) return null;
+  try {
+    return school.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+// No client-supplied payment state, plan activation, or account data. Checkout
+// and email verification are distinct from creating a trial workspace.
 export const onboardingRouter = router({
-  /**
-   * Get current onboarding progress for a user
-   */
-  getProgress: publicProcedure
-    .input(
-      z.object({
-        userId: z.number(),
-      })
-    )
-    .query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
-      
-      const [progress] = await db
+  getProgress: personal.query(async ({ ctx }) => {
+    const [progress] = await ctx.db
+      .select({ schoolData: onboardingProgress.schoolData })
+      .from(onboardingProgress)
+      .where(eq(onboardingProgress.userId, ctx.user.id))
+      .orderBy(desc(onboardingProgress.id))
+      .limit(1);
+    return {
+      organizationId: ctx.currentOrganizationId,
+      schoolData: readSchool(progress?.schoolData),
+    };
+  }),
+  saveSchoolProfile: personal.input(school).mutation(async ({ ctx, input }) => {
+    const userId = ctx.user.id;
+    const data = {
+      schoolData: JSON.stringify(school.parse(input)),
+      currentStep: 3,
+    };
+    await ctx.db.transaction(async tx => {
+      await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for("update");
+      const [progress] = await tx
         .select()
         .from(onboardingProgress)
-        .where(eq(onboardingProgress.userId, input.userId))
+        .where(eq(onboardingProgress.userId, userId))
+        .orderBy(desc(onboardingProgress.id))
         .limit(1);
-
-      if (!progress) {
-        return null;
-      }
-
-      return {
-        currentStep: progress.currentStep,
-        isVerified: progress.isVerified === 1,
-        accountData: progress.accountData ? JSON.parse(progress.accountData) : null,
-        schoolData: progress.schoolData ? JSON.parse(progress.schoolData) : null,
-        selectedPlanId: progress.selectedPlanId,
-        paymentCompleted: progress.paymentCompleted === 1,
-        isCompleted: progress.isCompleted === 1,
-      };
-    }),
-
-  /**
-   * Save school profile data (Step 3)
-   */
-  saveSchoolProfile: publicProcedure
-    .input(
-      z.object({
-        userId: z.number(),
-        schoolName: z.string().min(1, "School name is required"),
-        address: z.string().optional(),
-        city: z.string().optional(),
-        state: z.string().optional(),
-        zipCode: z.string().optional(),
-        timezone: z.string().default("America/New_York"),
-        programs: z.array(z.string()).optional(),
-        estimatedStudents: z.number().optional(),
-        launchDate: z.string().optional(), // ISO date string
-        logoUrl: z.string().optional(),
-      })
-    )
-    .mutation(async ({ input }) => {
-      const { userId, ...schoolData } = input;
-      
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
-
-      // Save to onboarding progress
-      await db
-        .update(onboardingProgress)
-        .set({
-          schoolData: JSON.stringify(schoolData),
-          currentStep: 3,
-        })
-        .where(eq(onboardingProgress.userId, userId));
-
-      return {
-        success: true,
-        message: "School profile saved",
-      };
-    }),
-
-  /**
-   * Select plan (Step 4)
-   */
-  selectPlan: publicProcedure
-    .input(
-      z.object({
-        userId: z.number(),
-        planId: z.number(),
-      })
-    )
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
-      
-      await db
-        .update(onboardingProgress)
-        .set({
-          selectedPlanId: input.planId,
-          currentStep: 4,
-        })
-        .where(eq(onboardingProgress.userId, input.userId));
-
-      return {
-        success: true,
-        message: "Plan selected",
-      };
-    }),
-
-  /**
-   * Complete payment (Step 4.5)
-   */
-  completePayment: publicProcedure
-    .input(
-      z.object({
-        userId: z.number(),
-        paymentIntentId: z.string().optional(),
-      })
-    )
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
-      
-      await db
-        .update(onboardingProgress)
-        .set({
-          paymentCompleted: 1,
-          currentStep: 5,
-        })
-        .where(eq(onboardingProgress.userId, input.userId));
-
-      return {
-        success: true,
-        message: "Payment completed",
-      };
-    }),
-
-  /**
-   * Create workspace (Step 5)
-   * Generates organization, location, and default settings
-   */
-  createWorkspace: publicProcedure
-    .input(
-      z.object({
-        userId: z.number(),
-      })
-    )
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
-      
-      // Get onboarding progress
-      const [progress] = await db
+      if (progress?.isCompleted || ctx.currentOrganizationId)
+        throw new TRPCError({ code: "CONFLICT" });
+      if (progress)
+        await tx
+          .update(onboardingProgress)
+          .set(data)
+          .where(eq(onboardingProgress.id, progress.id));
+      else await tx.insert(onboardingProgress).values({ userId, ...data });
+    });
+    return { success: true };
+  }),
+  createWorkspace: personal.mutation(async ({ ctx }) => {
+    const userId = ctx.user.id;
+    return ctx.db.transaction(async tx => {
+      // Serialize concurrent retries, including the first request without a progress row.
+      await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for("update");
+      const [existing] = await tx
+        .select()
+        .from(organizationUsers)
+        .where(eq(organizationUsers.userId, userId))
+        .limit(1);
+      if (existing) return { organizationId: existing.organizationId };
+      const [progress] = await tx
         .select()
         .from(onboardingProgress)
-        .where(eq(onboardingProgress.userId, input.userId))
+        .where(eq(onboardingProgress.userId, userId))
+        .orderBy(desc(onboardingProgress.id))
         .limit(1);
-
-      if (!progress) {
+      const data = readSchool(progress?.schoolData);
+      if (!data || progress.isCompleted)
         throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Onboarding progress not found",
+          code: "PRECONDITION_FAILED",
+          message: "Save your school details first.",
         });
-      }
-
-      if (!progress.schoolData) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "School profile data is required",
-        });
-      }
-
-      const schoolData = JSON.parse(progress.schoolData);
-
-      // Create organization
-      const [newOrg] = await db.insert(organizations).values({
-        name: schoolData.schoolName,
-        address: schoolData.address,
-        city: schoolData.city,
-        state: schoolData.state,
-        zipCode: schoolData.zipCode,
-        timezone: schoolData.timezone || "America/New_York",
-        programs: schoolData.programs ? JSON.stringify(schoolData.programs) : null,
-        estimatedStudents: schoolData.estimatedStudents,
-        launchDate: schoolData.launchDate ? new Date(schoolData.launchDate) : null,
-        logoUrl: schoolData.logoUrl,
-        planId: progress.selectedPlanId,
-        subscriptionStatus: progress.paymentCompleted ? "active" : "trial",
-        trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000), // 14 days trial
+      const { schoolName: name, ...details } = data;
+      const timestamp = (date: Date) =>
+        date.toISOString().slice(0, 19).replace("T", " ");
+      const [result] = await tx.insert(organizations).values({
+        name,
+        ...details,
+        subscriptionStatus: "trial",
+        trialEndsAt: timestamp(new Date(Date.now() + 14 * 86400000)),
       });
-
-      const organizationId = newOrg.insertId;
-
-      // Link user to organization as owner
-      await db.insert(organizationUsers).values({
-        userId: input.userId,
-        organizationId,
-        role: "owner",
-        isPrimary: 1,
-      });
-
-      // Mark onboarding as completed
-      await db
+      const organizationId = Number(result.insertId);
+      if (!organizationId)
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+      await tx
+        .insert(organizationUsers)
+        .values({ userId, organizationId, role: "owner", isPrimary: 1 });
+      await tx.insert(locations).values({ name, organizationId, ...details });
+      await tx
         .update(onboardingProgress)
-        .set({
-          isCompleted: 1,
-          completedAt:new Date().toISOString(),
-        })
-        .where(eq(onboardingProgress.userId, input.userId));
-
-      // TODO: Create default settings, tags, and starter data
-      // - Default class categories
-      // - Default belt ranks
-      // - Default email templates
-      // - Sample programs
-
-      return {
-        success: true,
-        organizationId,
-        message: "Workspace created successfully",
-      };
-    }),
-
-  /**
-   * Get available pricing plans
-   */
-  getPlans: publicProcedure.query(async () => {
-    // TODO: Fetch from database or config
-    // For now, return hardcoded plans
-    return [
-      {
-        id: 1,
-        name: "Starter",
-        price: 0,
-        interval: "month",
-        features: [
-          "Up to 50 students",
-          "Basic CRM",
-          "Kiosk check-in",
-          "Email support",
-        ],
-        isTrial: true,
-      },
-      {
-        id: 2,
-        name: "Growth",
-        price: 99,
-        interval: "month",
-        features: [
-          "Up to 200 students",
-          "Advanced CRM",
-          "Kiosk check-in",
-          "AI Assistant (Kai)",
-          "Analytics dashboard",
-          "Priority support",
-        ],
-        isPopular: true,
-      },
-      {
-        id: 3,
-        name: "Pro",
-        price: 199,
-        interval: "month",
-        features: [
-          "Unlimited students",
-          "Multi-location support",
-          "Advanced analytics",
-          "Custom integrations",
-          "Dedicated support",
-          "White-label options",
-        ],
-      },
-    ];
+        .set({ isCompleted: 1, completedAt: timestamp(new Date()) })
+        .where(eq(onboardingProgress.id, progress.id));
+      return { organizationId };
+    });
   }),
 });

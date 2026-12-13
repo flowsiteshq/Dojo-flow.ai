@@ -1,0 +1,67 @@
+.gf.pf {
+  min-height: 100dvh;
+}
+.gf .pf-nav {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--gf-line);
+  padding-bottom: 14px;
+}
+.gf .pf-nav a {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  border-radius: 10px;
+  padding: 10px 14px;
+  color: var(--gf-dim);
+}
+.gf .pf-nav a:hover {
+  background: var(--gf-soft);
+}
+.gf .pf-nav a[aria-current] {
+  background: var(--gf-halo);
+  color: var(--gf-accent);
+}
+.gf .pf-nav select {
+  display: none;
+}
+.gf.pf .gf-line {
+  flex-wrap: wrap;
+}
+.gf.pf .gf-line .gf-flex {
+  min-width: min(180px, 100%);
+  overflow-wrap: anywhere;
+}
+.gf.pf .gf-line b {
+  overflow-wrap: anywhere;
+}
+.gf.pf .gf-card .gf-line {
+  padding: 14px 5px;
+}
+.gf.pf .gf-stat:hover {
+  background: var(--gf-soft);
+}
+.gf.pf .pf-list {
+  display: grid;
+  gap: 16px;
+}
+.gf.pf .pf-list dt {
+  font-size: 13px;
+  color: var(--gf-dim);
+}
+.gf.pf .pf-list dd {
+  font-weight: 580;
+  margin: 0;
+}
+@media (max-width: 870px) {
+  .gf .pf-nav a {
+    display: none;
+  }
+  .gf .pf-nav select {
+    display: block;
+  }
+  .gf .pf-nav {
+    padding: 0;
+    border: none;
+  }
+}

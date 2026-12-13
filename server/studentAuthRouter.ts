@@ -1,333 +1,630 @@
-import { router, publicProcedure } from "./_core/trpc";
+import { TRPCError } from "@trpc/server";
+import { parse } from "cookie";
+import { and, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import * as bcrypt from "bcryptjs";
 import { getDb } from "./db";
-import { users, organizationUsers, organizations, students } from "../drizzle/schema";
-import { eq } from "drizzle-orm";
-import { TRPCError } from "@trpc/server";
+import { waitQueue } from "./waitQueue";
+import { evaluateRank } from "./reviewRules";
+import type { TrpcContext } from "./_core/context";
 import { getSessionCookieOptions } from "./_core/cookies";
-import { COOKIE_NAME, ONE_YEAR_MS } from "@shared/const";
-import { sdk } from "./_core/sdk";
+import { orgScopedProcedure, publicProcedure, router } from "./_core/trpc";
+import {
+  beltProgress,
+  beltTestRegistrations,
+  classEnrollments,
+  classes,
+  organizations,
+  organizationUsers,
+  studentAccounts,
+  studentAttendance,
+  studentMessages,
+  students,
+  studentTuition,
+} from "../drizzle/schema";
+import {
+  MEMBER_COOKIE,
+  SESSION_TTL_SECONDS,
+  hasAccess,
+  issueMemberToken,
+  matchesMemberToken,
+  readMemberToken,
+} from "./studentIdentity";
 
-/**
- * Student/Parent Authentication Router
- * Handles student/parent login with organization resolution
- */
-export const studentAuthRouter = router({
-  /**
-   * Student/Parent login with email + password
-   * Returns list of organizations the student belongs to
-   */
-  login: publicProcedure
-    .input(
-      z.object({
-        email: z.string().email(),
-        password: z.string().min(1),
-      })
-    )
-    .mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database connection failed",
-        });
-      }
+const id = z.number().int().positive();
+const email = z.string().trim().max(320).email().toLowerCase();
+const password = z
+  .string()
+  .min(10, "Use at least 10 characters.")
+  .refine(value => Buffer.byteLength(value) <= 72, "Use a shorter password (72 bytes maximum).");
+const unavailable = () =>
+  new TRPCError({
+    code: "SERVICE_UNAVAILABLE",
+    message: "The member service is temporarily unavailable. Please try again.",
+  });
+const invalid = () =>
+  new TRPCError({ code: "UNAUTHORIZED", message: "Sign in to the student portal again." });
+const mismatch = () =>
+  new TRPCError({ code: "FORBIDDEN", message: "This record is not available to this account." });
+const invalidLink = () =>
+  new TRPCError({ code: "BAD_REQUEST", message: "This link is invalid or has expired. Request a new link." });
+const normalized = (s: string | null | undefined) => s?.trim().toLowerCase();
+const schema = {
+  id: students.id,
+  organizationId: students.organizationId,
+  school: organizations.name,
+  firstName: students.firstName,
+  lastName: students.lastName,
+  email: students.email,
+  phone: students.phone,
+  program: students.program,
+  beltRank: students.beltRank,
+  status: students.status,
+  accountId: studentAccounts.id,
+  accountEmail: studentAccounts.email,
+  passwordHash: studentAccounts.passwordHash,
+  isActive: studentAccounts.isActive,
+};
+async function database() {
+  const db = await getDb();
+  if (!db) throw unavailable();
+  return db;
+}
+type Connection = Awaited<ReturnType<typeof database>>;
+function memberQuery(db: Connection) {
+  return db
+    .select(schema)
+    .from(students)
+    .innerJoin(organizations, eq(students.organizationId, organizations.id))
+    .leftJoin(studentAccounts, eq(studentAccounts.studentId, students.id));
+}
+async function byId(db: Connection, studentId: number) {
+  const rows = await memberQuery(db).where(eq(students.id, studentId)).limit(2);
+  return rows.length === 1 ? rows[0] : undefined;
+}
+type Person = NonNullable<Awaited<ReturnType<typeof byId>>>;
+function summary(p: Person) {
+  return {
+    id: p.id,
+    school: p.school,
+    firstName: p.firstName,
+    lastName: p.lastName,
+    email: p.accountEmail,
+    phone: p.phone,
+    program: p.program,
+    beltRank: p.beltRank,
+    status: p.status,
+  };
+}
 
-      // Find user by email
-      const [user] = await db
-        .select()
-        .from(users)
-        .where(eq(users.email, input.email))
-        .limit(1);
+async function getMember(ctx: TrpcContext) {
+  const cookie = parse(ctx.req.headers.cookie || "")[MEMBER_COOKIE];
+  const claims = readMemberToken(cookie, "session");
+  if (!claims) return null;
+  const db = await database();
+  const person = await byId(db, claims.id);
+  if (
+    !person ||
+    !person.organizationId ||
+    !person.accountId ||
+    !matchesMemberToken(person, cookie, "session")
+  )
+    return null;
+  return { db, person, orgId: person.organizationId, accountId: person.accountId };
+}
 
-      if (!user) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Invalid email or password",
-        });
-      }
+const verified = publicProcedure.use(async ({ ctx, next }) => {
+  const member = await getMember(ctx);
+  if (!member) throw invalid();
+  ctx.res.setHeader("Cache-Control", "private, no-store");
+  return next({ ctx: { ...ctx, member } });
+});
+const own = verified.input(z.object({ studentId: id })).use(({ ctx, input, next }) => {
+  if (input.studentId !== ctx.member.person.id) throw mismatch();
+  return next();
+});
 
-      // Verify password
-      if (!user.password) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Invalid email or password",
-        });
-      }
+function cookieOptions(ctx: TrpcContext) {
+  return { ...getSessionCookieOptions(ctx.req), sameSite: "lax" as const, httpOnly: true };
+}
 
-      const isValidPassword = await bcrypt.compare(input.password, user.password);
-      if (!isValidPassword) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Invalid email or password",
-        });
-      }
+// Lightweight per-process control; never store raw emails or secrets in logs.
+const windows = new Map<string, { count: number; until: number }>();
+function throttle(key: string, max: number, interval: number) {
+  const now = Date.now();
+  if (windows.size > 8000) for (const [k, v] of windows) if (v.until <= now) windows.delete(k);
+  let row = windows.get(key);
+  if (!row || row.until <= now) {
+    if (windows.size >= 10000 && !row)
+      throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Please try again later." });
+    row = { count: 0, until: now + interval };
+    windows.set(key, row);
+  }
+  if (++row.count > max)
+    throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many attempts. Try again later." });
+}
 
-      // Check if user is a student (role = "user" for students/parents)
-      if (user.role !== "user") {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "This login is for students and parents only. Please use the correct login page for your role.",
-        });
-      }
+function appOrigin() {
+  const raw =
+    process.env.MEMBER_PORTAL_URL ||
+    process.env.VITE_APP_URL ||
+    process.env.VITE_FRONTEND_URL ||
+    (process.env.RAILWAY_PUBLIC_DOMAIN ? "https://" + process.env.RAILWAY_PUBLIC_DOMAIN : "");
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) return parsed.origin;
+  } catch {}
+  throw new TRPCError({
+    code: "PRECONDITION_FAILED",
+    message: "Online account recovery is unavailable. Contact your school.",
+  });
+}
 
-      // Get all organizations this student belongs to
-      const orgMemberships = await db
-        .select({
-          organizationId: organizationUsers.organizationId,
-          role: organizationUsers.role,
-          organizationName: organizations.name,
-        })
+const requestAccess = publicProcedure.input(z.object({ email })).mutation(async ({ ctx, input }) => {
+  throttle("mail:" + ctx.req.ip, 10, 15 * 60_000);
+  throttle("link:" + input.email, 3, 15 * 60_000);
+  if (!process.env.SENDGRID_API_KEY || !process.env.SENDGRID_FROM_EMAIL) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: "Online account recovery is unavailable. Contact your school.",
+    });
+  }
+  const origin = appOrigin(),
+    db = await database();
+  const accounts = await memberQuery(db).where(eq(studentAccounts.email, input.email)).limit(2);
+  const rows = accounts.length
+    ? accounts
+    : await memberQuery(db)
+        .where(and(eq(students.email, input.email), isNotNull(students.organizationId)))
+        .limit(2);
+  // Never pick a child/school on the user's behalf when the address is shared.
+  const person = rows.length === 1 ? rows[0] : undefined;
+  if (
+    person &&
+    hasAccess(person, "setup") &&
+    normalized(person.accountEmail || person.email) === input.email &&
+    (person.accountId || person.status === "Active")
+  ) {
+    const token = issueMemberToken(person, "setup");
+    const link = origin + "/student-reset-password#token=" + encodeURIComponent(token);
+    const body =
+      "Use this private link within 20 minutes to set your DojoFlow student password. If you did not request this, ignore this email.";
+    const { sendEmail } = await import("./services/sendgrid");
+    try {
+      await sendEmail(
+        input.email,
+        "Set your student portal password",
+        "<p>" + body + '</p><p><a href="' + link + '">Set password</a></p>',
+        body + "\n" + link
+      );
+    } catch {
+      throw unavailable();
+    }
+  }
+  return { success: true };
+});
+
+const rosterInput = z.object({ studentId: id, classId: id, smsRemindersEnabled: z.boolean().default(false) });
+function rosterMutation(enroll: boolean) {
+  return orgScopedProcedure.input(rosterInput).mutation(async ({ input, ctx }) => {
+    const db = await database(),
+      orgId = ctx.currentOrganizationId;
+    return db.transaction(async tx => {
+      const [membership] = await tx
+        .select({ role: organizationUsers.role })
         .from(organizationUsers)
-        .innerJoin(organizations, eq(organizationUsers.organizationId, organizations.id))
-        .where(eq(organizationUsers.userId, user.id));
-
-      if (orgMemberships.length === 0) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "You are not associated with any school. Please contact your school administrator.",
-        });
-      }
-
-      // Create session token and set cookies (critical for auth to work)
-      // Ensure user has an openId - if not, generate one and update the user record
-      let openId = user.openId;
-      if (!openId) {
-        openId = `local_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
-        // Update the user record with the new openId
-        await db.update(users).set({ openId }).where(eq(users.id, user.id));
-      }
-      
-      const sessionToken = await sdk.createSessionToken(openId, {
-        name: user.name || "",
-        expiresInMs: ONE_YEAR_MS,
-      });
-
-      const cookieOptions = getSessionCookieOptions(ctx.req);
-      ctx.res.cookie(COOKIE_NAME, sessionToken, { ...cookieOptions, maxAge: ONE_YEAR_MS });
-
-      // Set session cookie with organization context
-      const sessionData = {
-        userId: user.id,
-        email: user.email!,
-        name: user.name!,
-        role: user.role,
-        // If single org, set it as current; otherwise let user select
-        currentOrganizationId: orgMemberships.length === 1 ? orgMemberships[0].organizationId : null,
-      };
-
-      ctx.res.cookie("session", JSON.stringify(sessionData), { ...cookieOptions, maxAge: ONE_YEAR_MS });
-
-      return {
-        success: true,
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          role: user.role,
-        },
-        organizations: orgMemberships.map((om) => ({
-          id: om.organizationId,
-          name: om.organizationName,
-          role: om.role,
-        })),
-      };
-    }),
-
-  /**
-   * Request login code via phone (Kiosk only)
-   */
-  requestLoginCode: publicProcedure
-    .input(
-      z.object({
-        phone: z.string().min(10),
-        locationSlug: z.string(),
-      })
-    )
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database connection failed",
-        });
-      }
-
-      // Find student by phone number
-      const [student] = await db
-        .select()
+        .where(
+          and(
+            eq(organizationUsers.userId, ctx.user.id),
+            eq(organizationUsers.organizationId, orgId),
+            inArray(organizationUsers.role, ["owner", "admin", "staff", "instructor"])
+          )
+        )
+        .limit(1)
+        .for("share");
+      if (!membership) throw mismatch();
+      const [room] = await tx
+        .select({ id: classes.id, capacity: classes.capacity, isActive: classes.isActive })
+        .from(classes)
+        .where(and(eq(classes.id, input.classId), eq(classes.organizationId, orgId)))
+        .limit(1)
+        .for("update");
+      // All earlier reads are locking reads, so our first consistent read sees the
+      // last committed roster after the class lock, even with REPEATABLE READ.
+      const [student] = await tx
+        .select({ id: students.id, status: students.status })
         .from(students)
-        .where(eq(students.phone, input.phone))
+        .where(and(eq(students.id, input.studentId), eq(students.organizationId, orgId)))
+        .limit(1)
+        .for("share");
+      if (!room || !student) throw mismatch();
+      const active = and(eq(classEnrollments.classId, input.classId), eq(classEnrollments.status, "active"));
+      const ownEnrollment = and(active, eq(classEnrollments.studentId, input.studentId));
+      const [existing] = await tx
+        .select({ id: classEnrollments.id })
+        .from(classEnrollments)
+        .where(ownEnrollment)
         .limit(1);
-
-      if (!student) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "No student found with this phone number",
-        });
+      const [n] = await tx.select({ count: count() }).from(classEnrollments).where(active);
+      if (enroll) {
+        if (student.status !== "Active")
+          throw new TRPCError({ code: "CONFLICT", message: "Activate the student before enrolling them." });
+        if (!room.isActive || existing || n.count >= room.capacity)
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: existing
+              ? "Already enrolled."
+              : !room.isActive
+                ? "This class is inactive."
+                : "This class is full.",
+          });
+        await tx
+          .insert(classEnrollments)
+          .values({
+            classId: room.id,
+            studentId: student.id,
+            status: "active",
+            smsRemindersEnabled: input.smsRemindersEnabled ? 1 : 0,
+          });
+        await tx
+          .delete(waitQueue)
+          .where(
+            and(
+              eq(waitQueue.studentId, student.id),
+              eq(waitQueue.classId, room.id),
+              eq(waitQueue.organizationId, orgId)
+            )
+          );
+      } else {
+        if (!existing)
+          throw new TRPCError({ code: "NOT_FOUND", message: "This student is not currently enrolled." });
+        await tx
+          .update(classEnrollments)
+          .set({ status: "cancelled", smsRemindersEnabled: 0 })
+          .where(ownEnrollment);
       }
+      const [after] = await tx.select({ count: count() }).from(classEnrollments).where(active);
+      await tx
+        .update(classes)
+        .set({ enrolled: after.count })
+        .where(and(eq(classes.id, room.id), eq(classes.organizationId, orgId)));
+      return { success: true, message: enroll ? "Student enrolled successfully" : "Enrollment removed" };
+    });
+  });
+}
 
-      // TODO: Generate and send verification code via SMS
-      // For now, return success
-      return {
-        success: true,
-        message: "Verification code sent to your phone",
-      };
-    }),
-
-  /**
-   * Verify login code (Kiosk only)
-   */
-  verifyLoginCode: publicProcedure
-    .input(
-      z.object({
-        phone: z.string().min(10),
-        code: z.string().length(6),
-        locationSlug: z.string(),
-      })
-    )
-    .mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database connection failed",
-        });
-      }
-
-      // Find student by phone number
-      const [student] = await db
-        .select()
-        .from(students)
-        .where(eq(students.phone, input.phone))
-        .limit(1);
-
-      if (!student) {
+export const studentAuthRouter = router({
+  login: publicProcedure
+    .input(z.object({ email, password: z.string().min(1).max(256) }))
+    .mutation(async ({ ctx, input }) => {
+      throttle("login:" + ctx.req.ip, 30, 10 * 60_000);
+      throttle("account:" + input.email, 12, 10 * 60_000);
+      const db = await database();
+      const matches = await memberQuery(db).where(eq(studentAccounts.email, input.email)).limit(2);
+      const person = matches.length === 1 ? matches[0] : null;
+      if (
+        !person ||
+        !person.accountId ||
+        !person.passwordHash ||
+        !hasAccess(person) ||
+        !(await bcrypt.compare(input.password, person.passwordHash))
+      ) {
         throw new TRPCError({
           code: "UNAUTHORIZED",
-          message: "Invalid verification code",
+          message: "Email or password not recognized. If this is your first visit, activate your account.",
         });
       }
-
-      // TODO: Verify code from database/cache
-      // For now, accept any 6-digit code for testing
-
-      const sessionData = {
-        userId: student.id,
-        name: `${student.firstName} ${student.lastName}`,
-        role: "user",
-        locationSlug: input.locationSlug,
-        // TODO: Get organization from student record
-      };
-
-      ctx.res.cookie("session", JSON.stringify(sessionData), getSessionCookieOptions(ctx.req));
-
-      return {
-        success: true,
-        name: `${student.firstName} ${student.lastName}`,
-      };
+      const value = issueMemberToken(person, "session");
+      await db
+        .update(studentAccounts)
+        .set({ lastLoginAt: sql`CURRENT_TIMESTAMP` })
+        .where(eq(studentAccounts.id, person.accountId));
+      ctx.res.cookie(MEMBER_COOKIE, value, { ...cookieOptions(ctx), maxAge: SESSION_TTL_SECONDS * 1000 });
+      return { success: true, student: summary(person) };
     }),
-
-  /**
-   * Student login with QR code (Kiosk only)
-   */
-  loginWithQR: publicProcedure
-    .input(
-      z.object({
-        qrData: z.string(),
-        locationSlug: z.string(),
-      })
-    )
+  me: publicProcedure.query(async ({ ctx }) => {
+    ctx.res.setHeader("Cache-Control", "private, no-store");
+    const member = await getMember(ctx);
+    return member ? summary(member.person) : null;
+  }),
+  logout: publicProcedure.mutation(({ ctx }) => {
+    ctx.res.clearCookie(MEMBER_COOKIE, cookieOptions(ctx));
+    return { success: true };
+  }),
+  requestPasswordReset: requestAccess,
+  register: requestAccess,
+  resetPassword: publicProcedure
+    .input(z.object({ token: z.string().min(1).max(500), newPassword: password }))
     .mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database connection failed",
-        });
-      }
-
-      // TODO: Decode QR data and verify student identity
-      // QR data format: {studentId, signature, timestamp}
-      // For now, return error as QR system is not yet implemented
-      throw new TRPCError({
-        code: "NOT_IMPLEMENTED",
-        message: "QR code authentication is not yet implemented. Please use phone verification or name + date of birth.",
+      throttle("reset:" + ctx.req.ip, 20, 10 * 60_000);
+      const claims = readMemberToken(input.token, "setup");
+      if (!claims) throw invalidLink();
+      const db = await database();
+      const hash = await bcrypt.hash(input.newPassword, 12);
+      await db.transaction(async tx => {
+        // Serialize activation and consumption of links against the underlying school record.
+        const [student] = await tx
+          .select({ id: students.id })
+          .from(students)
+          .where(eq(students.id, claims.id))
+          .limit(1)
+          .for("update");
+        if (!student) throw invalidLink();
+        const rows = await tx
+          .select(schema)
+          .from(students)
+          .innerJoin(organizations, eq(organizations.id, students.organizationId))
+          .leftJoin(studentAccounts, eq(studentAccounts.studentId, students.id))
+          .where(eq(students.id, claims.id))
+          .limit(2)
+          .for("update");
+        const p = rows[0];
+        if (rows.length !== 1 || !p || !matchesMemberToken(p, input.token, "setup")) throw invalidLink();
+        if (p.accountId) {
+          await tx
+            .update(studentAccounts)
+            .set({ passwordHash: hash, resetToken: null, resetTokenExpiry: null })
+            .where(eq(studentAccounts.id, p.accountId));
+        } else {
+          if (!p.email || p.status !== "Active") throw invalidLink();
+          const conflicts = await tx
+            .select({ id: studentAccounts.id })
+            .from(studentAccounts)
+            .where(eq(studentAccounts.email, p.email))
+            .limit(1);
+          if (conflicts.length) throw invalidLink();
+          await tx
+            .insert(studentAccounts)
+            .values({
+              studentId: p.id,
+              email: p.email.trim().toLowerCase(),
+              passwordHash: hash,
+              isActive: 1,
+            });
+        }
       });
+      ctx.res.clearCookie(MEMBER_COOKIE, cookieOptions(ctx));
+      return { success: true };
     }),
-
-  /**
-   * Student login with name + date of birth (Kiosk only, for children)
-   */
-  loginWithNameDOB: publicProcedure
+  changePassword: verified
+    .input(z.object({ currentPassword: z.string().min(1).max(256), newPassword: password }))
+    .mutation(async ({ ctx, input }) => {
+      const { db, person, accountId } = ctx.member;
+      throttle("change:" + accountId, 8, 10 * 60_000);
+      if (!person.passwordHash || !(await bcrypt.compare(input.currentPassword, person.passwordHash)))
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Check your current password." });
+      const [result] = await db
+        .update(studentAccounts)
+        .set({
+          passwordHash: await bcrypt.hash(input.newPassword, 12),
+          resetToken: null,
+          resetTokenExpiry: null,
+        })
+        .where(and(eq(studentAccounts.id, accountId), eq(studentAccounts.passwordHash, person.passwordHash)));
+      if (!result.affectedRows) throw invalid();
+      ctx.res.clearCookie(MEMBER_COOKIE, cookieOptions(ctx));
+      return { success: true };
+    }),
+  getDashboardData: own.query(async ({ ctx }) => {
+    const { person, orgId, db } = ctx.member;
+    const [progress, roster, attendance, unread] = await Promise.all([
+      db
+        .select({
+          currentBelt: beltProgress.currentBelt,
+          nextBelt: beltProgress.nextBelt,
+          progressPercent: beltProgress.progressPercent,
+          qualifiedClasses: beltProgress.qualifiedClasses,
+          classesRequired: beltProgress.classesRequired,
+          qualifiedAttendance: beltProgress.qualifiedAttendance,
+          attendanceRequired: beltProgress.attendanceRequired,
+          nextEvaluationDate: beltProgress.nextEvaluationDate,
+          isEligible: beltProgress.isEligible,
+          lastPromotionDate: beltProgress.lastPromotionDate,
+        })
+        .from(beltProgress)
+        .where(eq(beltProgress.studentId, person.id))
+        .limit(1),
+      db
+        .select({
+          id: classes.id,
+          name: classes.name,
+          dayOfWeek: classes.dayOfWeek,
+          time: classes.time,
+          startTime: classes.startTime,
+          endTime: classes.endTime,
+          instructor: classes.instructor,
+          room: classes.room,
+          startDate: sql<string | null>`DATE_FORMAT(${classes.startDate}, '%Y-%m-%d')`,
+          endDate: sql<string | null>`DATE_FORMAT(${classes.endDate}, '%Y-%m-%d')`,
+          recurringPattern: classes.recurringPattern,
+          duration: classes.duration,
+          enrollmentId: classEnrollments.id,
+          smsRemindersEnabled: classEnrollments.smsRemindersEnabled,
+        })
+        .from(classEnrollments)
+        .innerJoin(classes, eq(classEnrollments.classId, classes.id))
+        .where(
+          and(
+            eq(classEnrollments.studentId, person.id),
+            eq(classEnrollments.status, "active"),
+            eq(classes.isActive, 1),
+            eq(classes.organizationId, orgId)
+          )
+        )
+        .orderBy(classes.startTime, classes.name),
+      db
+        .select({
+          id: studentAttendance.id,
+          className: studentAttendance.className,
+          classDate: studentAttendance.classDate,
+          status: studentAttendance.status,
+          isQualified: studentAttendance.isQualified,
+        })
+        .from(studentAttendance)
+        .where(eq(studentAttendance.studentId, person.id))
+        .orderBy(desc(studentAttendance.classDate)),
+      db
+        .select({ total: count() })
+        .from(studentMessages)
+        .where(
+          and(
+            eq(studentMessages.studentId, person.id),
+            eq(studentMessages.senderType, "staff"),
+            eq(studentMessages.isRead, 0)
+          )
+        ),
+    ]);
+    const rules = progress[0] ?? null;
+    const review = evaluateRank(attendance, rules);
+    const rank =
+      rules && review
+        ? {
+            currentBelt: rules.currentBelt,
+            nextBelt: rules.nextBelt,
+            classesRequired: rules.classesRequired,
+            attendanceRequired: rules.attendanceRequired,
+            nextEvaluationDate: rules.nextEvaluationDate,
+            progressPercent: Math.min(100, Math.floor((100 * review.qualified) / rules.classesRequired)),
+            qualifiedClasses: review.qualified,
+            qualifiedAttendance: review.rate,
+            isEligible: review.eligible,
+          }
+        : null;
+    return {
+      student: summary(person),
+      beltProgress: rank,
+      enrolledClasses: roster,
+      attendanceRecords: attendance.slice(0, 100),
+      unread: unread[0]?.total ?? 0,
+    };
+  }),
+  getTuition: own.query(({ ctx }) => {
+    const { person, db } = ctx.member;
+    return db
+      .select({
+        id: studentTuition.id,
+        dueDate: studentTuition.dueDate,
+        status: studentTuition.status,
+        amount: studentTuition.amount,
+        paidDate: studentTuition.paidDate,
+      })
+      .from(studentTuition)
+      .where(eq(studentTuition.studentId, person.id))
+      .orderBy(desc(studentTuition.dueDate))
+      .limit(150);
+  }),
+  getMyBeltTestRegistrations: own.query(({ ctx }) => {
+    const { person, db } = ctx.member;
+    // Tests lack a tenant key. Only show the member's own history, never a cross-school event catalog.
+    return db
+      .select({
+        id: beltTestRegistrations.id,
+        currentBelt: beltTestRegistrations.currentBelt,
+        status: beltTestRegistrations.status,
+        registeredAt: beltTestRegistrations.registeredAt,
+        paymentStatus: beltTestRegistrations.paymentStatus,
+      })
+      .from(beltTestRegistrations)
+      .where(eq(beltTestRegistrations.studentId, person.id))
+      .orderBy(desc(beltTestRegistrations.registeredAt))
+      .limit(100);
+  }),
+  getMessages: own.query(({ ctx }) => {
+    const { person, db } = ctx.member;
+    return db
+      .select({
+        id: studentMessages.id,
+        senderType: studentMessages.senderType,
+        senderName: studentMessages.senderName,
+        content: studentMessages.content,
+        subject: studentMessages.subject,
+        isRead: studentMessages.isRead,
+        createdAt: studentMessages.createdAt,
+        parentMessageId: studentMessages.parentMessageId,
+        priority: studentMessages.priority,
+      })
+      .from(studentMessages)
+      .where(eq(studentMessages.studentId, person.id))
+      .orderBy(desc(studentMessages.createdAt))
+      .limit(250);
+  }),
+  markAsRead: own.input(z.object({ messageId: id })).mutation(async ({ ctx, input }) => {
+    const { db, person } = ctx.member;
+    await db
+      .update(studentMessages)
+      .set({ isRead: 1, readAt: sql`CURRENT_TIMESTAMP` })
+      .where(
+        and(
+          eq(studentMessages.id, input.messageId),
+          eq(studentMessages.studentId, person.id),
+          eq(studentMessages.senderType, "staff")
+        )
+      );
+    return { success: true };
+  }),
+  sendMessage: own
     .input(
       z.object({
-        firstName: z.string().min(1),
-        lastName: z.string().min(1),
-        dateOfBirth: z.string(), // ISO date string
-        locationSlug: z.string(),
+        subject: z.string().trim().max(150).optional(),
+        content: z.string().trim().min(1).max(4000),
+        parentMessageId: id.optional(),
       })
     )
-    .mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database connection failed",
-        });
+    .mutation(async ({ ctx, input }) => {
+      const { db, person } = ctx.member;
+      throttle("message:" + person.id, 40, 10 * 60_000);
+      if (input.parentMessageId) {
+        const [parent] = await db
+          .select({ id: studentMessages.id })
+          .from(studentMessages)
+          .where(and(eq(studentMessages.id, input.parentMessageId), eq(studentMessages.studentId, person.id)))
+          .limit(1);
+        if (!parent) throw mismatch();
       }
-
-      // Find student by name and DOB
-      const [student] = await db
-        .select()
-        .from(students)
+      const [result] = await db
+        .insert(studentMessages)
+        .values({
+          studentId: person.id,
+          senderType: "student",
+          senderId: person.id,
+          senderName: (person.firstName + " " + person.lastName).slice(0, 255),
+          subject: input.subject || null,
+          content: input.content,
+          parentMessageId: input.parentMessageId || null,
+          isRead: 0,
+          priority: "normal",
+        });
+      return { success: true, messageId: result.insertId };
+    }),
+  setReminder: own
+    .input(z.object({ enrollmentId: id, enabled: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const { db, person, orgId } = ctx.member;
+      if (input.enabled && !person.phone)
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Ask your school to add your mobile number first.",
+        });
+      const [enrollment] = await db
+        .select({ id: classEnrollments.id })
+        .from(classEnrollments)
+        .innerJoin(classes, eq(classes.id, classEnrollments.classId))
         .where(
-          eq(students.firstName, input.firstName)
-          // TODO: Add lastName and dateOfBirth matching
-          // Need to use AND conditions with drizzle-orm
+          and(
+            eq(classEnrollments.studentId, person.id),
+            eq(classEnrollments.id, input.enrollmentId),
+            eq(classEnrollments.status, "active"),
+            eq(classes.organizationId, orgId)
+          )
         )
         .limit(1);
-
-      if (!student) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Student not found. Please check your name and date of birth.",
-        });
-      }
-
-      // Verify last name matches
-      if (student.lastName !== input.lastName) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Student not found. Please check your name and date of birth.",
-        });
-      }
-
-      // Verify date of birth matches (if available)
-      if (student.dateOfBirth) {
-        const studentDOB = new Date(student.dateOfBirth).toISOString().split('T')[0];
-        if (studentDOB !== input.dateOfBirth) {
-          throw new TRPCError({
-            code: "UNAUTHORIZED",
-            message: "Student not found. Please check your name and date of birth.",
-          });
-        }
-      }
-
-      const sessionData = {
-        userId: student.id,
-        name: `${student.firstName} ${student.lastName}`,
-        role: "user",
-        locationSlug: input.locationSlug,
-        // TODO: Get organization from student record
-      };
-
-      ctx.res.cookie("session", JSON.stringify(sessionData), getSessionCookieOptions(ctx.req));
-
-      return {
-        success: true,
-        name: `${student.firstName} ${student.lastName}`,
-      };
+      if (!enrollment) throw mismatch();
+      await db
+        .update(classEnrollments)
+        .set({ smsRemindersEnabled: input.enabled ? 1 : 0 })
+        .where(and(eq(classEnrollments.id, enrollment.id), eq(classEnrollments.studentId, person.id)));
+      return { success: true };
     }),
+  enrollInClass: rosterMutation(true),
+  unenrollFromClass: rosterMutation(false),
 });

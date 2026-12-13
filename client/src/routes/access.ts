@@ -1,0 +1,3 @@
+// Member, check-in and platform sessions are independent of owner authentication.
+const guestPaths=['/','/public','/public-old','/schools','/fitness','/studios','/pricing','/terms','/cookies','/privacy','/dmca','/owner','/staff/login','/select-organization','/login','/forgot-password','/reset-password','/onboarding','/kai-onboarding','/welcome','/kiosk','/kiosk-home','/kiosk-live','/checkin','/lead-capture','/lead-capture-location','/locations','/chat','/student','/enrollment','/waiver','/payment','/new-visitor','/shop','/referral','/feedback','/billing/success','/confirm-receipt','/master','/admin','/404']
+export const independentSession=(path:string)=>path.startsWith('/student-')||guestPaths.some(base=>path===base||path.startsWith(base+'/'))

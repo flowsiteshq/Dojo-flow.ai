@@ -4,7 +4,8 @@ import axios, { type AxiosInstance } from "axios";
 import { parse as parseCookieHeader } from "cookie";
 import type { Request } from "express";
 import { SignJWT, jwtVerify } from "jose";
-import type { User } from "../../drizzle/schema";
+import type { users } from "../../drizzle/schema";
+type User = typeof users.$inferSelect;
 import * as db from "../db";
 import { ENV } from "./env";
 import type {
@@ -156,6 +157,7 @@ class SDKServer {
 
   private getSessionSecret() {
     const secret = ENV.cookieSecret;
+    if (!secret) throw new Error("JWT_SECRET must be set to enable sign-in.");
     return new TextEncoder().encode(secret);
   }
 
@@ -277,10 +279,10 @@ class SDKServer {
       throw ForbiddenError("User not found. Please log in via the login page.");
     }
 
-    await db.upsertUser({
-      openId: user.openId,
-      lastSignedIn: signedInAt,
-    });
+    const lastSeen = new Date(user.lastSignedIn).getTime();
+    if (!lastSeen || signedInAt.getTime() - lastSeen > 15 * 60_000) {
+      await db.upsertUser({ openId: sessionUserId, lastSignedIn: signedInAt.toISOString() });
+    }
 
     return user;
   }

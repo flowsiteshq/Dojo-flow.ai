@@ -1,192 +1,107 @@
-import { router, publicProcedure } from "./_core/trpc";
+import type { Request, Response } from "express";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { getDb } from "./db";
-import { leads } from "../drizzle/schema";
-// TODO: webhookKeys table doesn't exist in schema
-const webhookKeys = null as any;
-import { eq } from "drizzle-orm";
+import { router, publicProcedure } from "./_core/trpc";
+import { introFields, id } from "./growthRules";
+import { captureInterest, checkIntakeRate, resolveSchool } from "./publicLeadRouter";
 
-/**
- * Webhook Router - Public API for lead creation
- * Allows external systems to submit leads via webhook
- */
+const attribution = z.string().trim().min(1).max(255).optional();
+// Inbound website forms are public, never privileged API clients. No updates,
+// contact lookups, generated credentials, or assumed default organization.
+const webhookFields = z
+  .object({
+    org: id,
+    location: id.optional(),
+    name: z.string().trim().min(1).max(201).optional(),
+    firstName: z.string().optional(),
+    lastName: z.string().optional(),
+    email: z.string().optional(),
+    phone: z.string().optional(),
+    message: z.string().optional(),
+    program: z.string().optional(),
+    website: z.string().max(0).optional(),
+    source: z.string().trim().min(1).max(100).optional(),
+    utm_source: attribution,
+    utm_medium: attribution,
+    utm_campaign: attribution,
+    utm_content: attribution,
+    utm_term: attribution,
+    validateOnly: z.boolean().default(false),
+  })
+  .strict()
+  .refine(value => !value.name || (!value.firstName && !value.lastName), "Use one name format.");
+const invalid = () =>
+  new TRPCError({
+    code: "BAD_REQUEST",
+    message: "Check the school identifier, full name, contact details and accepted fields.",
+  });
 
-// Validation schema for webhook lead creation
-const createLeadWebhookSchema = z.object({
-  // Required fields
-  name: z.string().min(1, "Name is required"),
-  email: z.string().email("Valid email is required").optional(),
-  phone: z.string().min(1, "Phone is required").optional(),
-  
-  // Optional fields
-  source: z.string().default("Website Form"),
-  message: z.string().optional(),
-  
-  // UTM parameters
-  utm_source: z.string().optional(),
-  utm_medium: z.string().optional(),
-  utm_campaign: z.string().optional(),
-  utm_content: z.string().optional(),
-  utm_term: z.string().optional(),
-  
-  // Optional API key for authentication
-  api_key: z.string().optional(),
-}).refine(
-  (data) => data.email || data.phone,
-  {
-    message: "Either email or phone is required",
-    path: ["email"],
+export async function receiveInquiry(payload: unknown, ip: string) {
+  checkIntakeRate(ip);
+  const parsed = webhookFields.safeParse(payload);
+  if (!parsed.success) throw invalid();
+  const raw = parsed.data;
+  const [first, ...last] = raw.name?.split(/\s+/) ?? [];
+  const query = introFields.safeParse({
+    ...raw,
+    firstName: raw.firstName ?? first,
+    lastName: raw.lastName ?? last.join(" "),
+    source: "Website",
+  });
+  if (!query.success) throw invalid();
+  if (raw.validateOnly) {
+    await resolveSchool(query.data);
+    return { success: true, created: false };
   }
-);
+  await captureInterest(query.data, {
+    source: raw.source,
+    utmSource: raw.utm_source,
+    utmMedium: raw.utm_medium,
+    utmCampaign: raw.utm_campaign,
+    utmContent: raw.utm_content,
+    utmTerm: raw.utm_term,
+  });
+  return { success: true, created: true };
+}
+
+export async function handleLeadWebhook(req: Request, res: Response) {
+  if (!req.is("application/json")) {
+    res.status(415).json({ success: false, error: "Expected application/json." });
+    return;
+  }
+  try {
+    const result = await receiveInquiry(req.body, req.ip || "unknown");
+    res.status(result.created ? 201 : 200).json(result);
+  } catch (error) {
+    const status =
+      error instanceof TRPCError
+        ? error.code === "TOO_MANY_REQUESTS"
+          ? 429
+          : error.code === "BAD_REQUEST"
+            ? 400
+            : error.code === "NOT_FOUND"
+              ? 404
+              : 503
+        : 503;
+    res
+      .status(status)
+      .json({
+        success: false,
+        error:
+          status === 503
+            ? "We cannot confirm receipt. Check with the school before retrying."
+            : (error as TRPCError).message,
+      });
+  }
+}
 
 export const webhookRouter = router({
-  /**
-   * Public endpoint for creating leads via webhook
-   * POST /api/webhook/leads/create
-   * 
-   * Example payload:
-   * {
-   *   "name": "John Doe",
-   *   "email": "john@example.com",
-   *   "phone": "+1234567890",
-   *   "source": "Website Form",
-   *   "message": "Interested in kids martial arts classes",
-   *   "utm_source": "google",
-   *   "utm_medium": "cpc",
-   *   "utm_campaign": "summer_2024",
-   *   "api_key": "optional_api_key_for_validation"
-   * }
-   */
   createLead: publicProcedure
-    .input(createLeadWebhookSchema)
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      
-      // Optional API key validation
-      if (input.api_key && db) {
-        const [keyRecord] = await db
-          .select()
-          .from(webhookKeys)
-          .where(eq(webhookKeys.apiKey, input.api_key))
-          .limit(1);
-        
-        if (!keyRecord) {
-          throw new Error("Invalid API key");
-        }
-        
-        if (!keyRecord.isActive) {
-          throw new Error("API key is inactive");
-        }
-        
-        // Update usage stats
-        if (db) {
-          await db
-            .update(webhookKeys)
-            .set({
-              lastUsedAt: new Date().toISOString(),
-              usageCount: keyRecord.usageCount + 1,
-            })
-            .where(eq(webhookKeys.id, keyRecord.id));
-        }
-      }
-      
-      // Parse name into firstName and lastName
-      const nameParts = input.name.trim().split(/\s+/);
-      const firstName = nameParts[0];
-      const lastName = nameParts.slice(1).join(" ") || firstName;
-      
-      // Check for duplicate leads (by email or phone)
-      if (input.email && db) {
-        const [existingLead] = await db
-          .select()
-          .from(leads)
-          .where(eq(leads.email, input.email))
-          .limit(1);
-        
-        if (existingLead && db) {
-          // Update existing lead instead of creating duplicate
-          await db
-            .update(leads)
-            .set({
-              firstName,
-              lastName,
-              phone: input.phone || existingLead.phone,
-              source: input.source,
-              message: input.message,
-              utmSource: input.utm_source,
-              utmMedium: input.utm_medium,
-              utmCampaign: input.utm_campaign,
-              utmContent: input.utm_content,
-              utmTerm: input.utm_term,
-              updatedAt: new Date().toISOString(),
-            })
-            .where(eq(leads.id, existingLead.id));
-          
-          return {
-            success: true,
-            lead_id: existingLead.id,
-            message: "Lead updated successfully",
-          };
-        }
-      }
-      
-      // Create new lead
-      if (!db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database connection failed",
-        });
-      }
-      const result = await db
-        .insert(leads)
-        .values({
-          firstName,
-          lastName,
-          email: input.email,
-          phone: input.phone,
-          source: input.source,
-          message: input.message,
-          utmSource: input.utm_source,
-          utmMedium: input.utm_medium,
-          utmCampaign: input.utm_campaign,
-          utmContent: input.utm_content,
-          utmTerm: input.utm_term,
-          status: "New Lead",
-        })
-        .$returningId();
-      const newLead = result[0] as { id: number };
-      
-      // Trigger notifications asynchronously (don't wait)
-      const { notifyNewLead } = await import("./services/notifications.js");
-      notifyNewLead({
-        id: newLead.id,
-        firstName,
-        lastName,
-        email: input.email,
-        phone: input.phone,
-        source: input.source,
-      }).catch((err) => {
-        console.error('[Webhook] Notification error:', err);
-      });
-      
-      return {
-        success: true,
-        lead_id: newLead.id,
-        message: "Lead created successfully",
-      };
-    }),
-  
-  /**
-   * Health check endpoint
-   * GET /api/webhook/health
-   */
-  health: publicProcedure
-    .query(async () => {
-      return {
-        status: "ok",
-        timestamp: new Date().toISOString(),
-        service: "DojoFlow Webhook API",
-      };
-    }),
+    .input(z.unknown())
+    .mutation(({ ctx, input }) => receiveInquiry(input, ctx.req.ip || "unknown")),
+  health: publicProcedure.query(() => ({
+    status: "ok",
+    timestamp: new Date().toISOString(),
+    service: "DojoFlow Webhook API",
+  })),
 });

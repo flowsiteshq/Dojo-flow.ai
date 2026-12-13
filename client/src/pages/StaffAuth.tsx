@@ -1,112 +1,119 @@
-import { useState } from "react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { useNavigate } from "react-router-dom";
+import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { Eye, EyeOff, ArrowRight } from "lucide-react";
 import { trpc } from "@/lib/trpc";
-import { toast } from "sonner";
-import { Loader2, Users } from "lucide-react";
+import "./SchoolWorkspace.css";
 
-/**
- * Staff Authentication Page
- * Handles staff/instructor login with organization resolution
- */
-export default function StaffAuth() {
-  const navigate = useNavigate();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-
-  const loginMutation = trpc.staffAuth.login.useMutation({
-    onSuccess: (data) => {
-      toast.success("Login successful!");
-      
-      // If user belongs to multiple organizations, show selector
-      if (data.organizations && data.organizations.length > 1) {
-        navigate("/select-organization", { state: { organizations: data.organizations } });
-      } else if (data.organizations && data.organizations.length === 1) {
-        // Single organization - go directly to dashboard
-        navigate("/dashboard");
-      } else {
-        // No organization found
-        toast.error("You are not associated with any school. Please contact your administrator.");
-      }
-    },
-    onError: (error) => {
-      toast.error(error.message);
-    },
-  });
-
-  const handleLogin = () => {
-    if (!email || !password) {
-      toast.error("Please enter your email and password");
-      return;
+export default function StaffAuth({ locationSlug }: { locationSlug?: string }) {
+  const [visible, setVisible] = useState(false),
+    [error, setError] = useState("");
+  const signIn = trpc.staffAuth.login.useMutation();
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (signIn.isPending) return;
+    setError("");
+    const form = new FormData(e.currentTarget);
+    try {
+      const result = await signIn.mutateAsync({
+        locationSlug,
+        email: String(form.get("email")).trim(),
+        password: String(form.get("password")),
+      });
+      window.location.replace(
+        result.organizations.length > 1 ? "/select-organization" : "/kai"
+      );
+    } catch {
+      setError(
+        "Could not sign in. Check your staff email, password and school access."
+      );
     }
-    loginMutation.mutate({ email, password });
   };
-
   return (
-    <div className="min-h-full bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-slate-950 dark:to-slate-900 flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        {/* Logo */}
-        <div className="flex items-center justify-center mb-8">
-          <img src="/logo-dark.png" alt="DojoFlow" className="h-10 dark:hidden" />
-          <img src="/logo-light.png" alt="DojoFlow" className="h-10 hidden dark:block" />
+    <main
+      data-school-theme="light"
+      className="school-space"
+      style={{
+        minHeight: "100dvh",
+        display: "grid",
+        placeItems: "center",
+        padding: 18,
+      }}
+    >
+      <section
+        className="school-panel school-dialog"
+        style={{ width: "min(100%,440px)", padding: "clamp(22px,5vw,38px)" }}
+      >
+        <img width={129} height={43} src="/logo-dark.png" alt="DojoFlow" />
+        <div className="school-head">
+          <div>
+            <h1 style={{ fontSize: 30 }}>Staff sign in</h1>
+            <p>
+              {locationSlug
+                ? "Use your school account. This kiosk session lasts 15 minutes. Sign out before leaving."
+                : "Use the staff account linked to your school."}
+            </p>
+          </div>
         </div>
-
-        <Card className="shadow-xl border-slate-200 dark:border-slate-700">
-          <CardHeader className="text-center">
-            <CardTitle className="text-2xl">Sign in to your school</CardTitle>
-            <CardDescription>Access your dashboard and manage students</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                placeholder="instructor@yourschool.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleLogin()}
+        <form onSubmit={submit} style={{ marginTop: 4 }}>
+          <label>
+            Staff email
+            <input
+              type="email"
+              name="email"
+              autoComplete="username"
+              maxLength={320}
+              required
+            />
+          </label>
+          <label>
+            Password
+            <div style={{ position: "relative" }}>
+              <input
+                name="password"
+                autoComplete="current-password"
+                type={visible ? "text" : "password"}
+                style={{ paddingRight: 45 }}
+                maxLength={1024}
+                required
               />
+              <button
+                style={{ position: "absolute", right: 4, top: 2 }}
+                className="school-icon"
+                type="button"
+                aria-label={visible ? "Hide password" : "Show password"}
+                onClick={() => setVisible(!visible)}
+              >
+                {visible ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
             </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                placeholder="Enter your password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleLogin()}
-              />
-            </div>
-
-            <Button
-              onClick={handleLogin}
-              disabled={loginMutation.isPending}
-              className="w-full bg-gradient-to-r from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600"
-            >
-              {loginMutation.isPending ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Signing in...
-                </>
-              ) : (
-                "Sign In"
-              )}
-            </Button>
-
-
-          </CardContent>
-        </Card>
-
-        <p className="text-center text-sm text-slate-500 dark:text-slate-400 mt-6">
-          Don't have an account? Contact your school administrator.
-        </p>
-      </div>
-    </div>
+          </label>
+          {error && (
+            <p className="school-error" role="alert">
+              {error}
+            </p>
+          )}
+          <button
+            type="submit"
+            className="school-btn primary"
+            disabled={signIn.isPending}
+          >
+            {signIn.isPending ? "Signing in…" : "Sign in"}
+            <ArrowRight size={16} />
+          </button>
+        </form>
+        <div className="school-foot">
+          <Link
+            to={
+              locationSlug
+                ? "/kiosk/" + encodeURIComponent(locationSlug)
+                : "/login"
+            }
+            className="school-contact"
+          >
+            {locationSlug ? "Back to kiosk" : "Other sign-in options"}
+          </Link>
+        </div>
+      </section>
+    </main>
   );
 }

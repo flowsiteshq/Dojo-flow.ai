@@ -1,3 +1,6 @@
+import { leadsRouter, leadSourcesRouter } from "./leadsRouter";
+import { schoolReport } from "./schoolReport";
+import { schoolManager, schoolReader } from "./schoolManagement";
 import { COOKIE_NAME } from "@shared/const";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
@@ -60,22 +63,19 @@ import { publicProcedure, protectedProcedure, orgScopedProcedure, router } from 
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import * as bcrypt from "bcryptjs";
-import { getActiveStaffPins, updateStaffPinLastUsed, createStaffPin, getAllStaffPins, updateStaffPin, toggleStaffPinActive, deleteStaffPin, getDb } from "./db";
+import { getDb } from "./db";
+import { staffPins as pinTable } from "../drizzle/schema";
 import { organizationUsers } from "../drizzle/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, isNull } from "drizzle-orm";
 
 // Helper functions for CRM queries
 async function executeCRMFunction(name: string, args: any, ctx?: any) {
-  const { getDashboardStats, searchStudents, getKioskCheckIns, getKioskVisitors, getKioskWaivers, getStudentCardForKai } = await import("./db");
+  const { getDashboardStats, searchStudents, getStudentCardForKai } = await import("./db");
   
+  if (!ctx?.currentOrganizationId) throw new Error('Select a school first.');
   switch (name) {
     case 'get_dashboard_stats':
-      console.log('[executeCRMFunction] get_dashboard_stats called', {
-        locationId: args.locationId,
-        includeInactive: args.includeInactive,
-        userId: ctx?.userId,
-        orgId: ctx?.currentOrganizationId,
-      });
+
       
       // Call the dashboard.getStats endpoint directly
       const { getDb: getDbForStats } = await import("./db");
@@ -133,8 +133,8 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
       const now = new Date();
       const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       const todayAttendanceResult = await dbForStats.select({ count: countForStats() })
-        .from(attendanceForStats)
-        .where(andForStats(
+        .from(attendanceForStats).innerJoin(studentsForStats,eqForStats(studentsForStats.id,attendanceForStats.studentId))
+        .where(andForStats(studentBaseCondition,
           gteForStats(attendanceForStats.checkedInAt, todayStart.toISOString()),
           eqForStats(attendanceForStats.status, 'attended')
         ));
@@ -156,70 +156,57 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
         atRiskStudents: atRiskStudentsResult[0]?.count || 0,
       };
       
-      console.log('[executeCRMFunction] get_dashboard_stats result', result);
       return result;
     
     case 'get_student_count':
-      const stats = await getDashboardStats();
+      const stats = await getDashboardStats(ctx.currentOrganizationId);
       return { count: stats?.total_students || 0, status: args.status || 'all' };
     
     case 'find_student':
-      console.log('[executeCRMFunction] find_student called', { query: args.query, orgId: ctx?.currentOrganizationId });
       
       if (!ctx?.currentOrganizationId) {
-        console.error('[executeCRMFunction] find_student - no organizationId in context');
         return { error: 'Organization context missing' };
       }
       
       const students = await searchStudents(args.query, ctx.currentOrganizationId);
-      console.log('[executeCRMFunction] find_student - searchStudents returned', students?.length || 0, 'results');
       
       if (students && students.length > 0) {
         const student = students[0];
         
         if (!student || !student.id) {
-          console.error('[executeCRMFunction] find_student - student object invalid', student);
           return { error: 'Invalid student data' };
         }
         
-        console.log('[executeCRMFunction] find_student found student', { id: student.id, name: `${student.firstName} ${student.lastName}` });
         
         // Get rich card data
         try {
           const cardData = await getStudentCardForKai(student.id, ctx.currentOrganizationId, null);
-          console.log('[executeCRMFunction] find_student - getStudentCardForKai returned', cardData ? 'data' : 'null');
           
           if (cardData) {
-            console.log('[executeCRMFunction] find_student returning student_card', { studentId: student.id, fullName: cardData.fullName });
             return {
               type: 'student_card',
               student: cardData
             };
           } else {
-            console.error('[executeCRMFunction] find_student - cardData is null');
             return { error: 'Could not load student card data' };
           }
         } catch (err) {
-          console.error('[executeCRMFunction] find_student - error getting card data', err);
           return { error: 'Error loading student data' };
         }
       }
       
-      console.log('[executeCRMFunction] find_student - no student found');
       return { error: 'Student not found' };
     
     case 'get_revenue':
-      const revenueStats = await getDashboardStats();
+      const revenueStats = await getDashboardStats(ctx.currentOrganizationId);
       return { revenue: revenueStats?.monthly_revenue || 0, period: args.period || 'month' };
     
     case 'get_leads':
-      const leadStats = await getDashboardStats();
+      const leadStats = await getDashboardStats(ctx.currentOrganizationId);
       return { count: leadStats?.total_leads || 0, status: args.status || 'all' };
     
     case 'search_students':
-      console.log('[executeCRMFunction] search_students called with query:', args.query);
       const searchedStudents = await searchStudents(args.query, ctx.currentOrganizationId);
-      console.log('[executeCRMFunction] search_students found:', searchedStudents.length, 'students');
       
       // If single student found, return full card data
       if (searchedStudents.length === 1) {
@@ -227,14 +214,12 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
         try {
           const cardData = await getStudentCardForKai(student.id, ctx.currentOrganizationId, null);
           if (cardData) {
-            console.log('[executeCRMFunction] search_students returning full card for:', cardData.fullName);
             return {
               type: 'student_card',
               student: cardData
             };
           }
         } catch (err) {
-          console.error('[executeCRMFunction] search_students - error getting card data', err);
         }
       }
       
@@ -258,7 +243,7 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
       if (!dbStudent) return { error: 'Database not available' };
       
       const studentResult = await dbStudent.select().from(studentsTable)
-        .where(eqStudent(studentsTable.id, args.studentId))
+        .where(and(eqStudent(studentsTable.id, args.studentId),eq(studentsTable.organizationId,ctx.currentOrganizationId)))
         .limit(1);
       
       if (studentResult.length > 0) {
@@ -287,12 +272,12 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
       if (!dbAtRisk) return { error: 'Database not available' };
       
       const atRiskStudents = await dbAtRisk.select().from(studentsAtRisk)
-        .where(
+        .where(and(eq(studentsAtRisk.organizationId,ctx.currentOrganizationId),
           orAtRisk(
-            eqAtRisk(studentsAtRisk.status, 'inactive'),
-            eqAtRisk(studentsAtRisk.status, 'on_hold')
+            eqAtRisk(studentsAtRisk.status, 'Inactive'),
+            eqAtRisk(studentsAtRisk.status, 'On Hold')
           )
-        )
+        ))
         .limit(50);
       
       return {
@@ -305,10 +290,10 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
         }))
       };
     
-    case 'list_late_payments':
-      // For now, return empty list - payment tracking to be implemented
-      return { students: [] };
-    
+    case 'list_late_payments': {
+      const overview=await (await import('./kaiOverview')).getKaiOverview(ctx.currentOrganizationId);
+      return overview?.pastDue==null?{error:'Billing data unavailable'}:{count:overview.pastDue,period:'overdue invoices'};
+    }
     case 'search_leads':
       const { getDb: getDbForLeads } = await import("./db");
       const { leads: leadsTable } = await import("../drizzle/schema");
@@ -318,14 +303,14 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
       if (!dbLeads) return { error: 'Database not available' };
       
       const searchedLeads = await dbLeads.select().from(leadsTable)
-        .where(
+        .where(and(eq(leadsTable.organizationId,ctx.currentOrganizationId),
           orLeads(
             likeLeads(leadsTable.firstName, `%${args.query}%`),
             likeLeads(leadsTable.lastName, `%${args.query}%`),
             likeLeads(leadsTable.email, `%${args.query}%`),
             likeLeads(leadsTable.phone, `%${args.query}%`)
           )
-        )
+        ))
         .limit(20);
       
       return {
@@ -348,7 +333,7 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
       if (!dbLead) return { error: 'Database not available' };
       
       const leadResult = await dbLead.select().from(leadsTableSingle)
-        .where(eqLead(leadsTableSingle.id, args.leadId))
+        .where(and(eqLead(leadsTableSingle.id, args.leadId),eq(leadsTableSingle.organizationId,ctx.currentOrganizationId)))
         .limit(1);
       
       if (leadResult.length > 0) {
@@ -376,12 +361,12 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
       
       // Search leads by name
       const searchResults = await db.select().from(leads)
-        .where(
+        .where(and(eq(leads.organizationId,ctx.currentOrganizationId),
           or(
             like(leads.firstName, `%${args.query}%`),
             like(leads.lastName, `%${args.query}%`)
           )
-        )
+        ))
         .limit(1);
       
       if (searchResults.length > 0) {
@@ -402,23 +387,15 @@ async function executeCRMFunction(name: string, args: any, ctx?: any) {
       return { error: 'Lead not found' };
     
     case 'get_checkins':
-      const checkIns = await getKioskCheckIns();
-      return { count: checkIns?.length || 0, period: args.period || 'today' };
-    
-    case 'get_classes':
-      return {
-        classes: [
-          { time: '4:00 PM', name: 'Kids Karate', ages: '6-12' },
-          { time: '5:30 PM', name: 'Teen Martial Arts', ages: '13-17' },
-          { time: '7:00 PM', name: 'Adult Kickboxing', ages: '18+' },
-        ],
-        date: args.date || 'today'
-      };
-    
-    case 'get_inactive_students':
-      // TODO: Implement actual inactive student query
-      return { count: 0, days: args.days, message: 'Feature coming soon' };
-    
+    case 'get_classes': {
+      const metrics=await getDashboardStats(ctx.currentOrganizationId);
+      if(!metrics)return {error:'Schedule unavailable'};
+      return name==='get_checkins'?{count:metrics.todays_attendance,period:'today'}:{classes:metrics.todays_classes,date:'today'};
+    }
+    case 'get_inactive_students': {
+      const overview=await (await import('./kaiOverview')).getKaiOverview(ctx.currentOrganizationId);
+      return overview?.atRisk==null?{error:'Attendance unavailable'}:{count:overview.atRisk,period:'14 days without attendance'};
+    }
     default:
       return { error: 'Unknown function' };
   }
@@ -433,6 +410,7 @@ function formatFunctionResults(results: any[]): { text: string; ui_blocks: any[]
     return { text: `I couldn't find that information: ${result.error}`, ui_blocks: [] };
   }
   
+  if (Array.isArray(result.classes)) return {text:result.classes.length?result.classes.map((c:any)=>[c.time,c.name].join(' · ')).join('\n'):'No classes scheduled today.',ui_blocks:[]};
   // Handle search_students results
   if (result.students && Array.isArray(result.students)) {
     if (result.students.length === 0) {
@@ -563,7 +541,16 @@ function formatFunctionResults(results: any[]): { text: string; ui_blocks: any[]
   return { text: JSON.stringify(result), ui_blocks: [] };
 }
 
+import { workspaceRouter } from "./workspaceRouter";
+function retiredDeletion(): never {
+  throw new TRPCError({
+    code: "NOT_IMPLEMENTED",
+    message: "Student deletion requests are retired. A school administrator can archive a student from the roster.",
+  });
+}
+
 export const appRouter = router({
+  workspace: workspaceRouter,
     // if you need to use socket.io, read and register route in server/_core/index.ts, all api should start with '/api/' so that the gateway can route correctly
   system: systemRouter,
   organizations: organizationsRouter,
@@ -725,96 +712,20 @@ export const appRouter = router({
     uploadProfilePicture: authRouter.uploadProfilePicture,
     deleteProfilePicture: authRouter.deleteProfilePicture,
     
-    // Kiosk settings endpoint (uses raw mysql2 to bypass Drizzle connection issues)
-    getKioskSettings: publicProcedure.query(async () => {
-      try {
-        const mysql = await import('mysql2/promise');
-        const connection = await mysql.default.createConnection(process.env.DATABASE_URL!);
-        
-        const [rows] = await connection.execute<mysql.RowDataPacket[]>(
-          'SELECT businessName, logoSquare FROM dojo_settings LIMIT 1'
-        );
-        
-        await connection.end();
-        
-        if (rows.length === 0) {
-          return {
-            businessName: 'DojoFlow',
-            logoSquare: null,
-          };
-        }
-        
-        return {
-          businessName: rows[0].businessName || 'DojoFlow',
-          logoSquare: rows[0].logoSquare || null,
-        };
-      } catch (error) {
-        console.error('[Kiosk Settings] Database error:', error);
-        return {
-          businessName: 'DojoFlow',
-          logoSquare: null,
-        };
-      }
-    }),
-    
+    // The public login screen has no verified school. Never fall back to the first tenant.
+    getKioskSettings: publicProcedure.query(() => ({businessName: "DojoFlow", logoSquare: null})),
+
     // Legacy endpoints
-    me: protectedProcedure.query(async (opts) => {
-      // Fetch full user data including photoUrl
-      const { getUserByOpenId } = await import("./db");
-      const fullUser = await getUserByOpenId(opts.ctx.user.openId);
-      
-      if (!fullUser) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "User not found",
-        });
-      }
-      
-      // Get user's primary organization
-      const db = await getDb();
-      let activeOrgId: number | null = null;
-      
-      if (db) {
-        const [primaryOrg] = await db
-          .select({
-            organizationId: organizationUsers.organizationId,
-          })
-          .from(organizationUsers)
-          .where(
-            and(
-              eq(organizationUsers.userId, fullUser.id),
-              eq(organizationUsers.isPrimary, 1)
-            )
-          )
-          .limit(1);
-        
-        if (primaryOrg) {
-          activeOrgId = primaryOrg.organizationId;
-        } else {
-          // If no primary org, get the first organization
-          const [firstOrg] = await db
-            .select({
-              organizationId: organizationUsers.organizationId,
-            })
-            .from(organizationUsers)
-            .where(eq(organizationUsers.userId, fullUser.id))
-            .limit(1);
-          
-          if (firstOrg) {
-            activeOrgId = firstOrg.organizationId;
-          }
-        }
-      }
-      
-      // Return the full user object with activeOrgId
-      return {
-        ...fullUser,
-        activeOrgId,
-      };
+    me: publicProcedure.query(({ ctx }) => {
+      if (!ctx.user) return null;
+      const {id, openId, name, email, role, globalRole, photoUrl, photoUrlSmall, phone, bio, displayName, preferredName, createdAt, lastSignedIn, loginMethod} = ctx.user;
+      return {id, openId, name, email, role, globalRole, photoUrl, photoUrlSmall, phone, bio, displayName, preferredName, createdAt, lastSignedIn, loginMethod, activeOrgId:ctx.currentOrganizationId, organizationRole:ctx.organizationRole};
     }),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
-      ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+      ctx.res.clearCookie(COOKIE_NAME, cookieOptions);
+      ctx.res.clearCookie("session", cookieOptions);
+      ctx.req.session?.destroy?.(() => {});
       return {
         success: true,
       } as const;
@@ -823,37 +734,23 @@ export const appRouter = router({
 
   // Staff PIN validation for kiosk access
   staff: router({
-    validatePin: publicProcedure
+    validatePin: schoolReader
       .input(z.object({
         pin: z.string().length(4).regex(/^\d{4}$/, "PIN must be 4 digits"),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { pin } = input;
         
-        // Get all active staff PINs from database
-        const staffPins = await getActiveStaffPins();
-        
-        if (staffPins.length === 0) {
-          // No PINs in database - allow default PIN 1234 for initial setup
-          if (pin === "1234") {
-            return {
-              valid: true,
-              staffName: "Default Admin",
-              message: "Using default PIN. Please create staff PINs in settings."
-            };
-          }
-          return {
-            valid: false,
-            message: "Invalid PIN"
-          };
-        }
-        
+        const {db,org}=ctx.access;
+        const staffPins = await db.select().from(pinTable).where(and(eq(pinTable.organizationId, org),eq(pinTable.isActive,1)));
+
         // Check PIN against all active staff PINs
         for (const staffPin of staffPins) {
           const isMatch = await bcrypt.compare(pin, staffPin.pinHash);
           if (isMatch) {
             // Update last used timestamp
-            await updateStaffPinLastUsed(staffPin.id);
+            await db.update(pinTable).set({lastUsed:new Date().toISOString().slice(0,19).replace('T',' ')}).where(
+              and(eq(pinTable.organizationId,org),eq(pinTable.id,staffPin.id)));
             
             return {
               valid: true,
@@ -870,19 +767,20 @@ export const appRouter = router({
         };
       }),
     
-    createPin: publicProcedure
+    createPin: schoolManager
       .input(z.object({
-        name: z.string().min(1, "Name is required"),
+        name: z.string().trim().min(1, "Name is required").max(255),
         pin: z.string().length(4).regex(/^\d{4}$/, "PIN must be 4 digits"),
-        role: z.string().optional(),
+        role: z.string().trim().max(50).optional(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { name, pin, role } = input;
         
         // Hash the PIN before storing
         const pinHash = await bcrypt.hash(pin, 10);
         
-        await createStaffPin({
+        await ctx.access.db.insert(pinTable).values({
+          organizationId:ctx.access.org,
           name,
           pinHash,
           role: role || "staff",
@@ -895,21 +793,21 @@ export const appRouter = router({
         };
       }),
     
-    listPins: publicProcedure
-      .query(async () => {
-        const pins = await getAllStaffPins();
+    listPins: schoolManager
+      .query(async ({ctx}) => {
+        const pins = await ctx.access.db.select().from(pinTable).where(eq(pinTable.organizationId, ctx.access.org));
         // Remove pinHash from response for security
         return pins.map(({ pinHash, ...pin }) => pin);
       }),
     
-    updatePin: publicProcedure
+    updatePin: schoolManager
       .input(z.object({
         id: z.number(),
-        name: z.string().min(1, "Name is required"),
+        name: z.string().trim().min(1, "Name is required").max(255),
         pin: z.string().length(4).regex(/^\d{4}$/, "PIN must be 4 digits").optional(),
-        role: z.string().optional(),
+        role: z.string().trim().max(50).optional(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { id, name, pin, role } = input;
         
         const updates: any = { name, role };
@@ -919,7 +817,8 @@ export const appRouter = router({
           updates.pinHash = await bcrypt.hash(pin, 10);
         }
         
-        await updateStaffPin(id, updates);
+        const [changed] = await ctx.access.db.update(pinTable).set(updates).where(and(eq(pinTable.id,id),eq(pinTable.organizationId,ctx.access.org)));
+        if (!changed.affectedRows) throw new TRPCError({code:"NOT_FOUND",message:"PIN not found."});
         
         return {
           success: true,
@@ -927,15 +826,16 @@ export const appRouter = router({
         };
       }),
     
-    toggleActive: publicProcedure
+    toggleActive: schoolManager
       .input(z.object({
         id: z.number(),
-        isActive: z.number().min(0).max(1),
+        isActive: z.number().int().min(0).max(1),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { id, isActive } = input;
         
-        await toggleStaffPinActive(id, isActive);
+        const [changed] = await ctx.access.db.update(pinTable).set({isActive}).where(and(eq(pinTable.id,id),eq(pinTable.organizationId,ctx.access.org)));
+        if (!changed.affectedRows) throw new TRPCError({code:"NOT_FOUND",message:"PIN not found."});
         
         return {
           success: true,
@@ -943,14 +843,15 @@ export const appRouter = router({
         };
       }),
     
-    deletePin: publicProcedure
+    deletePin: schoolManager
       .input(z.object({
         id: z.number(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { id } = input;
         
-        await deleteStaffPin(id);
+        const [changed] = await ctx.access.db.delete(pinTable).where(and(eq(pinTable.id,id),eq(pinTable.organizationId,ctx.access.org)));
+        if (!changed.affectedRows) throw new TRPCError({code:"NOT_FOUND",message:"PIN not found."});
         
         return {
           success: true,
@@ -959,12 +860,12 @@ export const appRouter = router({
       }),
     
     // Get all staff members for mention dropdown
-    getAll: publicProcedure
+    getAll: schoolReader
       .input(z.object({
         search: z.string().optional(),
-        limit: z.number().optional().default(10),
+        limit: z.number().int().min(1).max(100).optional().default(10),
       }))
-      .query(async ({ input }) => {
+      .query(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { teamMembers } = await import("../drizzle/schema");
         const { eq, like, or, sql } = await import("drizzle-orm");
@@ -972,12 +873,12 @@ export const appRouter = router({
         const db = await getDb();
         if (!db) return { staff: [] };
         
-        let query = db.select().from(teamMembers).where(eq(teamMembers.isActive, 1));
+        let query = db.select().from(teamMembers).where(and(eq(teamMembers.organizationId,ctx.access.org),eq(teamMembers.isActive, 1)));
         
         if (input.search && input.search.length > 0) {
           const searchPattern = `%${input.search}%`;
           query = db.select().from(teamMembers).where(
-            sql`${teamMembers.isActive} = 1 AND (${teamMembers.name} LIKE ${searchPattern} OR ${teamMembers.addressAs} LIKE ${searchPattern} OR ${teamMembers.role} LIKE ${searchPattern})`
+            sql`${teamMembers.organizationId} = ${ctx.access.org} AND ${teamMembers.isActive} = 1 AND (${teamMembers.name} LIKE ${searchPattern} OR ${teamMembers.addressAs} LIKE ${searchPattern} OR ${teamMembers.role} LIKE ${searchPattern})`
           );
         }
         
@@ -996,12 +897,12 @@ export const appRouter = router({
       }),
     
     // Update staff member photo
-    updatePhoto: publicProcedure
+    updatePhoto: schoolManager
       .input(z.object({
         id: z.number(),
-        photoUrl: z.string(),
+        photoUrl: z.string().max(500).refine(v => !v || /^https?:\/\//i.test(v) || /^\/(?!\/)/.test(v)),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { teamMembers } = await import("../drizzle/schema");
         const { eq } = await import("drizzle-orm");
@@ -1011,15 +912,15 @@ export const appRouter = router({
         
         await db.update(teamMembers)
           .set({ photoUrl: input.photoUrl })
-          .where(eq(teamMembers.id, input.id));
+          .where(and(eq(teamMembers.organizationId,ctx.access.org),eq(teamMembers.id, input.id)));
         
         return { success: true };
       }),
     
     // Get single staff member by ID
-    getById: publicProcedure
+    getById: schoolReader
       .input(z.object({ id: z.number() }))
-      .query(async ({ input }) => {
+      .query(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { teamMembers } = await import("../drizzle/schema");
         const { eq } = await import("drizzle-orm");
@@ -1027,7 +928,7 @@ export const appRouter = router({
         const db = await getDb();
         if (!db) return null;
         
-        const [staff] = await db.select().from(teamMembers).where(eq(teamMembers.id, input.id));
+        const [staff] = await db.select().from(teamMembers).where(and(eq(teamMembers.organizationId,ctx.access.org),eq(teamMembers.id, input.id)));
         if (!staff) return null;
         
         return {
@@ -1044,8 +945,8 @@ export const appRouter = router({
       }),
 
     // Get active instructors for class assignment dropdown
-    getInstructors: publicProcedure
-      .query(async () => {
+    getInstructors: schoolReader
+      .query(async ({ctx}) => {
         const { getDb } = await import("./db");
         const { teamMembers } = await import("../drizzle/schema");
         const { eq, and, or, sql } = await import("drizzle-orm");
@@ -1063,7 +964,7 @@ export const appRouter = router({
           photoUrl: teamMembers.photoUrl,
           email: teamMembers.email,
         }).from(teamMembers).where(
-          sql`${teamMembers.isActive} = 1 AND ${teamMembers.role} IN ('instructor', 'coach', 'trainer', 'assistant', 'owner', 'manager')`
+          sql`${teamMembers.organizationId} = ${ctx.access.org} AND ${teamMembers.isActive} = 1 AND ${teamMembers.role} IN ('instructor', 'coach', 'trainer', 'assistant', 'owner', 'manager')`
         );
         
         return {
@@ -1079,184 +980,39 @@ export const appRouter = router({
       }),
   }),
 
-  // Messaging router for @mentions and directed messages
+  // Mentions are context, not a delivery channel. The former staff inbox
+  // accepted an arbitrary team record ID without a verified account binding.
   messaging: router({
-    // Get classes for mention dropdown (bulk messaging)
-    getClassesForMention: publicProcedure
+    getClassesForMention: schoolReader
       .input(z.object({
-        search: z.string().optional(),
-        limit: z.number().optional().default(5),
+        search: z.string().trim().max(120).optional(),
+        limit: z.number().int().min(1).max(25).optional().default(5),
       }))
-      .query(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { classes, classEnrollments } = await import("../drizzle/schema");
-        const { eq, like, sql } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) return { classes: [] };
-        
-        // Get classes with student counts
-        let query;
-        if (input.search && input.search.length > 0) {
-          const searchPattern = `%${input.search}%`;
-          query = db.select({
-            id: classes.id,
-            name: classes.name,
-            schedule: classes.schedule,
-            studentCount: sql<number>`(SELECT COUNT(*) FROM class_enrollments WHERE class_enrollments.classId = ${classes.id})`,
-          }).from(classes).where(like(classes.name, searchPattern));
-        } else {
-          query = db.select({
-            id: classes.id,
-            name: classes.name,
-            schedule: classes.schedule,
-            studentCount: sql<number>`(SELECT COUNT(*) FROM class_enrollments WHERE class_enrollments.classId = ${classes.id})`,
-          }).from(classes);
-        }
-        
-        const result = await query.limit(input.limit);
-        
-        return {
-          classes: result.map(c => ({
-            id: c.id,
-            name: c.name,
-            schedule: c.schedule || '',
-            studentCount: Number(c.studentCount) || 0,
-          }))
-        };
-      }),
-    
-    // Send a directed message from @mention
-    sendDirectedMessage: protectedProcedure
-      .input(z.object({
-        recipientType: z.enum(['student', 'staff', 'group']),
-        recipientId: z.number(),
-        content: z.string().min(1),
-        subject: z.string().optional(),
-        sourceConversationId: z.number().optional(),
-        sourceMessageId: z.number().optional(),
-        kaiMentioned: z.boolean().default(false),
-        attachments: z.array(z.object({
-          url: z.string(),
-          name: z.string(),
-          type: z.string(),
-          size: z.number(),
-        })).optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import("./db");
-        const { directedMessages, studentMessages, staffMessages } = await import("../drizzle/schema");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const senderName = ctx.user?.name || 'Unknown';
-        const senderId = ctx.user?.id || 0;
-        
-        // Create the directed message record
-        const [directedMsg] = await db.insert(directedMessages).values({
-          recipientType: input.recipientType,
-          recipientId: input.recipientId,
-          senderId,
-          senderName,
-          content: input.content,
-          subject: input.subject,
-          sourceConversationId: input.sourceConversationId,
-          sourceMessageId: input.sourceMessageId,
-          kaiMentioned: input.kaiMentioned ? 1 : 0,
-          attachments: input.attachments ? JSON.stringify(input.attachments) : null,
-          label: 'message',
-        }).$returningId();
-        
-        // Also create a record in the appropriate inbox table
-        if (input.recipientType === 'student') {
-          await db.insert(studentMessages).values({
-            studentId: input.recipientId,
-            senderType: 'staff',
-            senderId,
-            senderName,
-            subject: input.subject || 'New Message',
-            content: input.content,
-          });
-        } else if (input.recipientType === 'staff') {
-          await db.insert(staffMessages).values({
-            staffId: input.recipientId,
-            senderType: 'staff',
-            senderId,
-            senderName,
-            subject: input.subject || 'New Message',
-            content: input.content,
-            attachments: input.attachments ? JSON.stringify(input.attachments) : null,
-          });
-        }
-        
-        return {
-          success: true,
-          messageId: directedMsg.id,
-          kaiShouldRespond: input.kaiMentioned,
-        };
-      }),
-    
-    // Get staff inbox messages
-    getStaffInbox: protectedProcedure
-      .input(z.object({
-        staffId: z.number().optional(),
-        limit: z.number().optional().default(50),
-        offset: z.number().optional().default(0),
-      }))
-      .query(async ({ input, ctx }) => {
-        const { getDb } = await import("./db");
-        const { staffMessages } = await import("../drizzle/schema");
-        const { eq, desc } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) return { messages: [], total: 0 };
-        
-        // Use provided staffId or try to get from user context
-        const staffId = input.staffId;
-        if (!staffId) return { messages: [], total: 0 };
-        
-        const messages = await db.select()
-          .from(staffMessages)
-          .where(eq(staffMessages.staffId, staffId))
-          .orderBy(desc(staffMessages.createdAt))
-          .limit(input.limit)
-          .offset(input.offset);
-        
-        return {
-          messages,
-          total: messages.length,
-        };
-      }),
-    
-    // Mark staff message as read
-    markStaffMessageRead: protectedProcedure
-      .input(z.object({
-        messageId: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { staffMessages } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        await db.update(staffMessages)
-          .set({ isRead: 1, readAt:new Date().toISOString() })
-          .where(eq(staffMessages.id, input.messageId));
-        
-        return { success: true };
+      .query(async ({ ctx, input }) => {
+        const { classes } = await import("../drizzle/schema");
+        const { like, sql } = await import("drizzle-orm");
+        const { db, org } = ctx.access;
+        const rows = await db.select({
+          id: classes.id,
+          name: classes.name,
+          schedule: classes.time,
+          studentCount: sql<number>`(SELECT COUNT(*) FROM class_enrollments ce INNER JOIN students s ON s.id = ce.studentId WHERE ce.classId = ${classes.id} AND ce.status = 'active' AND s.organizationId = ${org})`,
+        }).from(classes).where(and(
+          eq(classes.organizationId, org), eq(classes.isActive, 1),
+          input.search ? like(classes.name, `%${input.search}%`) : undefined
+        )).orderBy(classes.name, classes.id).limit(input.limit);
+        return { classes: rows.map(c => ({ ...c, studentCount: Number(c.studentCount) })) };
       }),
   }),
 
   // CRM Dashboard APIs
   dashboard: router({
+    schoolReport,
     getKaiOverview: protectedProcedure.input(z.void()).query(async ({ ctx }) => {
       const { getKaiOverview } = await import("./kaiOverview");
       return getKaiOverview(ctx.currentOrganizationId);
     }),
-    stats: protectedProcedure.input(z.object({})).query(async ({ ctx }) => {
+    stats: orgScopedProcedure.input(z.object({})).query(async ({ ctx }) => {
       const { getDashboardStats } = await import("./db");
       const stats = await getDashboardStats(ctx.currentOrganizationId);
       return stats || {
@@ -1330,7 +1086,9 @@ export const appRouter = router({
         const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
         const todayAttendanceResult = await db.select({ count: count() })
           .from(studentAttendance)
+          .innerJoin(students, eq(studentAttendance.studentId, students.id))
           .where(and(
+            eq(students.organizationId, orgId),
             gte(studentAttendance.checkedInAt, todayStart.toISOString()),
             eq(studentAttendance.status, 'attended')
           ));
@@ -1344,7 +1102,7 @@ export const appRouter = router({
           ));
         
         console.log('[dashboard.getStats] Query executed', {
-          userId: ctx.userId,
+          userId: ctx.user.id,
           orgId,
           locationId: input.locationId,
           activeStudents: activeStudentsResult[0]?.count || 0,
@@ -1381,373 +1139,11 @@ export const appRouter = router({
     }),
   }),
 
-  leadSources: router({
-    list: publicProcedure.query(async () => {
-      const { getDb } = await import("./db");
-      const { leadSources } = await import("../drizzle/schema");
-      const { desc } = await import("drizzle-orm");
-      
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      try {
-        // Get all lead sources ordered by creation date
-        const sources = await db.select().from(leadSources).orderBy(desc(leadSources.createdAt));
-        return sources || [];
-      } catch (error) {
-        console.error('[leadSources.list] Error fetching lead sources:', error);
-        return [];
-      }
-    }),
-    
-    toggle: publicProcedure
-      .input(z.object({
-        id: z.number(),
-        isActive: z.number().min(0).max(1),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { leadSources } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        await db.update(leadSources)
-          .set({ isActive: input.isActive })
-          .where(eq(leadSources.id, input.id));
-        
-        return { success: true };
-      }),
-  }),
+  leadSources: leadSourcesRouter,
+  leads: leadsRouter,
 
-  leads: router({
-    // Aggregate timeline activity only for leads belonging to the active tenant.
-    getOrbitEngagements: protectedProcedure
-      .input(z.void())
-      .query(async ({ ctx }) => {
-        const orgId = ctx.currentOrganizationId;
-        if (!orgId) return [];
-        const { getDb } = await import("./db");
-        const { leads, leadActivities } = await import("../drizzle/schema");
-        const { eq, count } = await import("drizzle-orm");
-        const db = await getDb();
-        if (!db) throw new Error("Database not available");
-        return db.select({ leadId: leadActivities.leadId, type: leadActivities.type, count: count() })
-          .from(leadActivities)
-          .innerJoin(leads, eq(leadActivities.leadId, leads.id))
-          .where(eq(leads.organizationId, orgId))
-          .groupBy(leadActivities.leadId, leadActivities.type);
-      }),
-    getByStatus: protectedProcedure
-      .input(z.void())
-      .query(async ({ ctx, input }) => {
-      const { getDb } = await import("./db");
-      const { leads } = await import("../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-      
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      // Get leads filtered by organization for multi-tenancy
-      // Users without an organization see empty lists (no fake data)
-      const orgId = ctx.currentOrganizationId;
-      const allLeads = orgId
-        ? await db.select().from(leads).where(eq(leads.organizationId, orgId))
-        : [];
-      
-      // Group by status (map database enum values to frontend keys)
-      const grouped = {
-        new_lead: [],
-        attempting_contact: [],
-        contact_made: [],
-        intro_scheduled: [],
-        offer_presented: [],
-        enrolled: [],
-        nurture: [],
-        lost_winback: [],
-      };
-      
-      allLeads.forEach(lead => {
-        const statusKey = lead.status.toLowerCase().replace(/\s+/g, '_').replace(/\//g, '_');
-        if (grouped[statusKey]) {
-          grouped[statusKey].push({
-            id: lead.id,
-            first_name: lead.firstName,
-            last_name: lead.lastName,
-            email: lead.email,
-            phone: lead.phone,
-            status: statusKey,
-            source: lead.source,
-            notes: lead.notes,
-            lead_score: lead.leadScore,
-            created_at: lead.createdAt,
-            updated_at: lead.updatedAt,
-          });
-        }
-      });
-      
-      return grouped;
-    }),
-    
-    create: protectedProcedure
-      .input(z.object({
-        firstName: z.string(),
-        lastName: z.string(),
-        email: z.string().optional(),
-        phone: z.string().optional(),
-        source: z.string().optional(),
-        notes: z.string().optional(),
-      }))
-      .mutation(async ({ ctx, input }) => {
-        const { getDb } = await import("./db");
-        const { leads } = await import("../drizzle/schema");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Use organization ID from context for multi-tenancy
-        const orgId = ctx.currentOrganizationId;
-        
-        const result = await db.insert(leads).values({
-          firstName: input.firstName,
-          lastName: input.lastName,
-          email: input.email,
-          phone: input.phone,
-          source: input.source,
-          notes: input.notes,
-          status: "New Lead",
-          organizationId: orgId,
-        });
-        
-        const newLeadId = result.insertId;
-        
-        // Trigger automation for new lead (async, don't wait)
-        // Only trigger if we have a valid lead ID
-        if (newLeadId) {
-          const { triggerAutomation } = await import("./services/automationEngine");
-          triggerAutomation("new_lead", "lead", Number(newLeadId)).catch((err) => {
-            console.error('[Leads] Automation trigger error:', err);
-          });
-        }
-        
-        return { success: true, id: newLeadId };
-      }),
-    
-    updateStatus: publicProcedure
-      .input(z.object({
-        id: z.number(),
-        status: z.string(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { leads } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Map frontend key to database enum value
-        const statusMap = {
-          'new_lead': 'New Lead',
-          'attempting_contact': 'Attempting Contact',
-          'contact_made': 'Contact Made',
-          'intro_scheduled': 'Intro Scheduled',
-          'offer_presented': 'Offer Presented',
-          'enrolled': 'Enrolled',
-          'nurture': 'Nurture',
-          'lost_winback': 'Lost/Winback',
-        };
-        
-        const dbStatus = statusMap[input.status] || input.status;
-        
-        await db.update(leads)
-          .set({ status: dbStatus })
-          .where(eq(leads.id, input.id));
-        
-        return { success: true };
-      }),
-    
-    delete: publicProcedure
-      .input(z.object({
-        id: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { leads } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        await db.delete(leads).where(eq(leads.id, input.id));
-        
-        return { success: true };
-      }),
-    
-    // Lead Activities - Timeline
-    getActivities: publicProcedure
-      .input(z.object({
-        leadId: z.number(),
-        limit: z.number().optional().default(50),
-      }))
-      .query(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { leadActivities } = await import("../drizzle/schema");
-        const { eq, desc } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const activities = await db.select()
-          .from(leadActivities)
-          .where(eq(leadActivities.leadId, input.leadId))
-          .orderBy(desc(leadActivities.createdAt))
-          .limit(input.limit);
-        
-        return activities;
-      }),
-    
-    addActivity: publicProcedure
-      .input(z.object({
-        leadId: z.number(),
-        type: z.enum(["call", "email", "sms", "note", "status_change", "meeting", "task"]),
-        title: z.string().optional(),
-        content: z.string().optional(),
-        previousStatus: z.string().optional(),
-        newStatus: z.string().optional(),
-        callDuration: z.number().optional(),
-        callOutcome: z.enum(["answered", "voicemail", "no_answer", "busy", "wrong_number"]).optional(),
-        isAutomated: z.boolean().optional().default(false),
-        createdByName: z.string().optional(),
-        metadata: z.string().optional(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { leadActivities } = await import("../drizzle/schema");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const result = await db.insert(leadActivities).values({
-          leadId: input.leadId,
-          type: input.type,
-          title: input.title,
-          content: input.content,
-          previousStatus: input.previousStatus,
-          newStatus: input.newStatus,
-          callDuration: input.callDuration,
-          callOutcome: input.callOutcome,
-          isAutomated: input.isAutomated ? 1 : 0,
-          createdByName: input.createdByName || "System",
-          metadata: input.metadata,
-        });
-        
-        // Update lead score after adding activity
-        const { updateLeadScore } = await import("./leadScoring");
-        await updateLeadScore(input.leadId);
-        
-        return { success: true, id: result.insertId };
-      }),
-    
-    // Lead Scoring
-    getScore: publicProcedure
-      .input(z.object({
-        leadId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { calculateLeadScore, getScoreColor, getScoreLabel } = await import("./leadScoring");
-        
-        const score = await calculateLeadScore(input.leadId);
-        return {
-          score,
-          color: getScoreColor(score),
-          label: getScoreLabel(score),
-        };
-      }),
-    
-    recalculateScore: publicProcedure
-      .input(z.object({
-        leadId: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { updateLeadScore, getScoreColor, getScoreLabel } = await import("./leadScoring");
-        
-        const score = await updateLeadScore(input.leadId);
-        return {
-          success: true,
-          score,
-          color: getScoreColor(score),
-          label: getScoreLabel(score),
-        };
-      }),
-    
-    recalculateAllScores: publicProcedure
-      .mutation(async () => {
-        const { recalculateAllLeadScores } = await import("./leadScoring");
-        
-        const result = await recalculateAllLeadScores();
-        return {
-          success: true,
-          ...result,
-        };
-      }),
-    
-    // Get all leads with scores for sorting
-    getAllWithScores: protectedProcedure
-      .input(z.object({
-        sortBy: z.enum(["score", "created", "updated"]).optional().default("created"),
-        sortOrder: z.enum(["asc", "desc"]).optional().default("desc"),
-      }))
-      .query(async ({ ctx, input }) => {
-        const { getDb } = await import("./db");
-        const { leads } = await import("../drizzle/schema");
-        const { desc, asc, eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Filter by organization for multi-tenancy
-        // Users without an organization see empty list (no fake data)
-        const orgId = ctx.currentOrganizationId;
-        if (!orgId) {
-          return []; // No organization = empty list (clean slate for new accounts)
-        }
-        
-        let orderBy;
-        const orderFn = input.sortOrder === "asc" ? asc : desc;
-        
-        switch (input.sortBy) {
-          case "score":
-            orderBy = orderFn(leads.leadScore);
-            break;
-          case "updated":
-            orderBy = orderFn(leads.updatedAt);
-            break;
-          default:
-            orderBy = orderFn(leads.createdAt);
-        }
-        
-        const allLeads = await db.select().from(leads).where(eq(leads.organizationId, orgId)).orderBy(orderBy);
-        
-        return allLeads.map(lead => ({
-          id: lead.id,
-          firstName: lead.firstName,
-          lastName: lead.lastName,
-          email: lead.email,
-          phone: lead.phone,
-          status: lead.status,
-          source: lead.source,
-          leadScore: lead.leadScore,
-          leadScoreUpdatedAt: lead.leadScoreUpdatedAt,
-          createdAt: lead.createdAt,
-          updatedAt: lead.updatedAt,
-        }));
-      }),
-  }),
-  
   students: router({
-    list: protectedProcedure
+    list: orgScopedProcedure
       .query(async ({ ctx }) => {
         const { getDb } = await import("./db");
         const { students } = await import("../drizzle/schema");
@@ -1767,7 +1163,7 @@ export const appRouter = router({
       }),
     
     // Get single student by ID
-    getById: protectedProcedure
+    getById: orgScopedProcedure
       .input(z.object({ id: z.number() }))
       .query(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -1792,10 +1188,10 @@ export const appRouter = router({
       }),
     
     // Get all students with search support (for mention dropdown, etc.)
-    getAll: protectedProcedure
+    getAll: orgScopedProcedure
       .input(z.object({
-        search: z.string().optional(),
-        limit: z.number().optional().default(10),
+        search: z.string().trim().max(120).optional(),
+        limit: z.number().int().min(1).max(100).optional().default(10),
       }).optional())
       .query(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -1837,20 +1233,20 @@ export const appRouter = router({
         return result;
       }),
     
-    lookupByPhone: publicProcedure
+    lookupByPhone: orgScopedProcedure
       .input(z.object({
         phone: z.string(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { students } = await import("../drizzle/schema");
-        const { eq, like } = await import("drizzle-orm");
+        const { eq, and } = await import("drizzle-orm");
         
         const db = await getDb();
         if (!db) throw new Error('Database not available');
         
         // Search for student by phone
-        const result = await db.select().from(students).where(like(students.phone, `%${input.phone}%`)).limit(1);
+        const result = await db.select().from(students).where(and(eq(students.organizationId,ctx.currentOrganizationId),eq(students.phone,input.phone.trim()))).limit(1);
         
         if (result.length > 0) {
           return {
@@ -1864,20 +1260,20 @@ export const appRouter = router({
         };
       }),
       
-    lookupByEmail: publicProcedure
+    lookupByEmail: orgScopedProcedure
       .input(z.object({
         email: z.string(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { students } = await import("../drizzle/schema");
-        const { eq, like } = await import("drizzle-orm");
+        const { eq, and } = await import("drizzle-orm");
         
         const db = await getDb();
         if (!db) throw new Error('Database not available');
         
         // Search for student by email
-        const result = await db.select().from(students).where(like(students.email, `%${input.email}%`)).limit(1);
+        const result = await db.select().from(students).where(and(eq(students.organizationId,ctx.currentOrganizationId),eq(students.email,input.email.trim()))).limit(1);
         
         if (result.length > 0) {
           return {
@@ -1891,32 +1287,31 @@ export const appRouter = router({
         };
       }),
       
-    searchStudents: publicProcedure
+    searchStudents: orgScopedProcedure
       .input(z.object({
         query: z.string(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { searchStudents } = await import("./db");
-        const students = await searchStudents(input.query);
+        const students = await searchStudents(input.query,ctx.currentOrganizationId);
         
         return {
           students
         };
       }),
     
-    stats: publicProcedure
-      .query(async () => {
-        const { getDashboardStats } = await import("./db");
-        const stats = await getDashboardStats();
-        return {
-          total: stats?.total_students || 0,
-          active: stats?.total_students || 0,
-          overdue: 0,
-          newThisMonth: 0
-        };
-      }),
-    
-    uploadPhoto: protectedProcedure
+    stats: orgScopedProcedure.query(async ({ctx})=>{
+      const {students}=await import("../drizzle/schema");
+      const {sql,eq,count}=await import("drizzle-orm");
+      if (!ctx.db) throw new Error("Database unavailable");
+      const [stats] = await ctx.db.select({total:count(),
+        active:sql<number>`COUNT(CASE WHEN ${students.status} = 'Active' THEN 1 END)`.mapWith(Number),
+        newThisMonth:sql<number>`COUNT(CASE WHEN EXTRACT(YEAR_MONTH FROM ${students.createdAt}) = EXTRACT(YEAR_MONTH FROM CURRENT_DATE) THEN 1 END)`.mapWith(Number),
+      }).from(students).where(eq(students.organizationId,ctx.currentOrganizationId));
+      return {...stats,overdue:null};
+    }),
+
+    uploadPhoto: orgScopedProcedure
       .input(z.object({
         base64Data: z.string(), // base64 encoded image data (without data:image prefix)
         mimeType: z.string(), // e.g., 'image/jpeg', 'image/png'
@@ -1941,19 +1336,20 @@ export const appRouter = router({
         return { url };
       }),
     
-    create: protectedProcedure
+    create: orgScopedProcedure
       .input(z.object({
-        firstName: z.string(),
-        lastName: z.string(),
+        firstName: z.string().trim().min(1).max(255),
+        lastName: z.string().trim().min(1).max(255),
         email: z.string().email().optional().nullable(),
-        phone: z.string().optional().nullable(),
+        phone: z.string().trim().max(20).optional().nullable(),
         dateOfBirth: z.string().optional().nullable(), // Accept string date from frontend
         age: z.number().optional().nullable(),
-        beltRank: z.string().optional().nullable(),
-        status: z.string().optional().nullable(),
+        beltRank: z.string().trim().max(100).optional().nullable(),
+        status: z.enum(["Active","Inactive","On Hold"]).optional().nullable(),
         membershipStatus: z.string().optional().nullable(),
-        program: z.string().optional().nullable(),
-        programId: z.number().optional(),
+        program: z.string().trim().max(100).optional().nullable(),
+        programId: z.number().int().positive().optional(),
+        leadId: z.number().int().positive().optional(),
         streetAddress: z.string().optional().nullable(),
         city: z.string().optional().nullable(),
         state: z.string().optional().nullable(),
@@ -1961,15 +1357,15 @@ export const appRouter = router({
         latitude: z.string().optional().nullable(),
         longitude: z.string().optional().nullable(),
         photoUrl: z.string().optional().nullable(),
-        guardianName: z.string().optional().nullable(),
+        guardianName: z.string().trim().max(255).optional().nullable(),
         guardianEmail: z.string().email().optional().nullable(),
-        guardianPhone: z.string().optional().nullable(),
+        guardianPhone: z.string().trim().max(20).optional().nullable(),
         notes: z.string().optional().nullable(),
         tags: z.string().optional().nullable(),
       }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
-        const { students, programEnrollments } = await import("../drizzle/schema");
+        const { students, programs, programEnrollments } = await import("../drizzle/schema");
         const { geocodeAddress } = await import("./geocoding");
         
         const db = await getDb();
@@ -2003,15 +1399,33 @@ export const appRouter = router({
               zipCode: input.zipCode || undefined,
             });
             if (coords) {
-              latitude = coords.lat.toString();
-              longitude = coords.lng.toString();
+              latitude = coords.latitude;
+              longitude = coords.longitude;
             }
           } catch (e) {
             console.log('Geocoding failed, continuing without coordinates');
           }
         }
         
-        const newStudent = await db.insert(students).values({
+        if(input.programId){
+          const {eq,and}=await import("drizzle-orm");
+          const [program]=await db.select({id:programs.id}).from(programs).where(and(eq(programs.id,input.programId),eq(programs.organizationId,orgId),eq(programs.isActive,1)));
+          if(!program)throw new TRPCError({code:"BAD_REQUEST",message:"Choose an active program in this school."});
+        }
+        return db.transaction(async tx=>{
+        if(input.leadId){
+          const {leads,leadActivities}=await import("../drizzle/schema");
+          const {eq,and}=await import("drizzle-orm");
+          const scope=and(eq(leads.id,input.leadId),eq(leads.organizationId,orgId));
+          const [lead]=await tx.select({status:leads.status}).from(leads).where(scope).for("update");
+          if(!lead)throw new TRPCError({code:"NOT_FOUND",message:"Lead not found."});
+          if(lead.status==="Enrolled")throw new TRPCError({code:"CONFLICT",message:"This lead is already marked enrolled."});
+          await tx.update(leads).set({status:"Enrolled",stage:"won",nextFollowUpDate:null}).where(scope);
+          await tx.insert(leadActivities).values({leadId:input.leadId,type:"status_change",
+            title:"Student profile created",previousStatus:lead.status,newStatus:"Enrolled",
+            createdById:ctx.user.id,createdByName:ctx.user.name});
+        }
+        const newStudent = await tx.insert(students).values({
           organizationId: orgId,
           firstName: input.firstName,
           lastName: input.lastName,
@@ -2019,9 +1433,9 @@ export const appRouter = router({
           phone: input.phone || null,
           dateOfBirth: dateOfBirthStr,
           age: input.age || null,
-          beltRank: input.beltRank || 'White Belt',
+          beltRank: input.beltRank || null,
           status: (input.status as 'Active' | 'Inactive' | 'On Hold') || 'Active',
-          membershipStatus: input.membershipStatus || 'Active',
+          membershipStatus: input.membershipStatus || null,
           program: input.program || null,
           streetAddress: input.streetAddress || null,
           city: input.city || null,
@@ -2035,39 +1449,31 @@ export const appRouter = router({
           guardianPhone: input.guardianPhone || null,
         });
         
-        // If a program was selected, create a program enrollment
         if (input.programId) {
-          try {
-            await db.insert(programEnrollments).values({
-              studentId: newStudent.insertId,
-              programId: input.programId,
-              status: 'active',
-              enrollmentType: 'instructor_approval',
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            });
-          } catch (enrollmentError) {
-            console.error('Failed to create program enrollment:', enrollmentError);
-            // Don't fail the student creation if enrollment fails
-          }
+          await tx.insert(programEnrollments).values({
+            studentId: newStudent[0].insertId,
+            programId: input.programId,
+            status: 'active',
+            enrollmentType: 'instructor_approval',
+          });
         }
-        
-        return { success: true, id: newStudent.insertId };
+        return {success:true,id:newStudent[0].insertId};
+        });
       }),
-    
-    update: publicProcedure
+
+    update: orgScopedProcedure
       .input(z.object({
         id: z.number(),
-        firstName: z.string().optional(),
-        lastName: z.string().optional(),
+        firstName: z.string().trim().min(1).max(255).optional(),
+        lastName: z.string().trim().min(1).max(255).optional(),
         email: z.string().email().optional().nullable(),
-        phone: z.string().optional().nullable(),
+        phone: z.string().trim().max(20).optional().nullable(),
         dateOfBirth: z.string().optional().nullable(), // Accept string date from frontend
         age: z.number().optional().nullable(),
-        beltRank: z.string().optional().nullable(),
-        status: z.string().optional(),
+        beltRank: z.string().trim().max(100).optional().nullable(),
+        status: z.enum(["Active","Inactive","On Hold"]).optional(),
         membershipStatus: z.string().optional().nullable(),
-        program: z.string().optional().nullable(),
+        program: z.string().trim().max(100).optional().nullable(),
         // Address fields
         streetAddress: z.string().optional().nullable(),
         city: z.string().optional().nullable(),
@@ -2077,35 +1483,34 @@ export const appRouter = router({
         latitude: z.string().optional().nullable(),
         longitude: z.string().optional().nullable(),
         // Parent/Guardian fields
-        guardianName: z.string().optional().nullable(),
+        guardianName: z.string().trim().max(255).optional().nullable(),
         guardianRelationship: z.string().optional().nullable(),
-        guardianPhone: z.string().optional().nullable(),
+        guardianPhone: z.string().trim().max(20).optional().nullable(),
         guardianEmail: z.string().email().optional().nullable(),
-        // Emergency Contact fields
-        emergencyContactName: z.string().optional().nullable(),
-        emergencyContactRelationship: z.string().optional().nullable(),
-        emergencyContactPhone: z.string().optional().nullable(),
         // Photo URL
         photoUrl: z.string().optional().nullable(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { students } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
+        const { eq, and } = await import("drizzle-orm");
         const { geocodeAddress } = await import("./geocoding");
         
         const db = await getDb();
         if (!db) throw new Error('Database not available');
         
         const { id, ...updateData } = input;
+        const condition=and(eq(students.id,id),eq(students.organizationId,ctx.currentOrganizationId));
+        const [currentStudent]=await db.select().from(students).where(condition);
+        if(!currentStudent) throw new TRPCError({code:"NOT_FOUND",message:"Student not found."});
         
         // Filter out undefined values to avoid overwriting with null
         const cleanedData: Record<string, any> = {};
         for (const [key, value] of Object.entries(updateData)) {
           if (value !== undefined) {
-            // Convert dateOfBirth string to Date object
+            // Preserve the date in the timestamp column’s configured string mode.
             if (key === 'dateOfBirth' && value) {
-              cleanedData[key] = new Date(value as string);
+              cleanedData[key] = new Date(value as string).toISOString().slice(0,19).replace("T"," ");
             } else {
               cleanedData[key] = value;
             }
@@ -2120,58 +1525,47 @@ export const appRouter = router({
           updateData.zipCode !== undefined;
         
         if (hasAddressUpdate) {
-          // Get current student data to merge with new address
-          const [currentStudent] = await db.select().from(students).where(eq(students.id, id));
-          
-          if (currentStudent) {
-            const addressToGeocode = {
-              streetAddress: updateData.streetAddress ?? currentStudent.streetAddress ?? undefined,
-              city: updateData.city ?? currentStudent.city ?? undefined,
-              state: updateData.state ?? currentStudent.state ?? undefined,
-              zipCode: updateData.zipCode ?? currentStudent.zipCode ?? undefined,
-            };
-            
-            // Only geocode if we have enough address info
-            if (addressToGeocode.city || addressToGeocode.zipCode) {
-              console.log('[Student Update] Geocoding address:', addressToGeocode);
-              const geocodeResult = await geocodeAddress(addressToGeocode);
-              
-              if (geocodeResult) {
-                cleanedData.latitude = geocodeResult.latitude;
-                cleanedData.longitude = geocodeResult.longitude;
-                console.log('[Student Update] Geocoded to:', geocodeResult.latitude, geocodeResult.longitude);
-              }
+          const merged = {...currentStudent,...cleanedData};
+          cleanedData.latitude = null;
+          cleanedData.longitude = null;
+          if (merged.city || merged.zipCode) {
+            const coords = await geocodeAddress({
+              streetAddress:merged.streetAddress ?? undefined,
+              city:merged.city ?? undefined,
+              state:merged.state ?? undefined,
+              zipCode:merged.zipCode ?? undefined,
+            }).catch(()=>null);
+            if(coords){
+              cleanedData.latitude=coords.latitude;
+              cleanedData.longitude=coords.longitude;
             }
           }
         }
-        
-        await db.update(students).set(cleanedData).where(eq(students.id, id));
-        
-        return { success: true, geocoded: hasAddressUpdate };
+        if (Object.keys(cleanedData).length) await db.update(students).set(cleanedData).where(condition);
+        return { success: true, geocoded: Boolean(cleanedData.latitude && cleanedData.longitude) };
       }),
-    
-    delete: protectedProcedure
-      .input(z.object({ id: z.number() }))
+
+    // Compatibility name for legacy callers. Student history is never hard-deleted.
+    delete: orgScopedProcedure
+      .input(z.object({ id: z.number().int().positive() }))
       .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import("./db");
+        if (!["owner", "admin"].includes(ctx.organizationRole || "")) {
+          throw new TRPCError({code:"FORBIDDEN",message:"Only an owner or administrator can archive a student."});
+        }
+        if (!ctx.db) throw new TRPCError({code:"INTERNAL_SERVER_ERROR",message:"Database unavailable."});
         const { students } = await import("../drizzle/schema");
         const { eq, and } = await import("drizzle-orm");
-        const db = await getDb();
-        const orgId=ctx.currentOrganizationId;
-        if (!db) throw new Error('Database not available');
-        if (!orgId) throw new Error('No organization context');
-        const condition=and(eq(students.id,input.id),eq(students.organizationId,orgId));
-        const [existing]=await db.select({id:students.id}).from(students).where(condition).limit(1);
-        if(!existing)throw new Error('Student not found');
-        await db.delete(students).where(condition);
-        return { success: true };
+        const [result] = await ctx.db.update(students).set({status:"Inactive"})
+          .where(and(eq(students.id,input.id),eq(students.organizationId,ctx.currentOrganizationId)));
+        if (!result.affectedRows) throw new TRPCError({code:"NOT_FOUND",message:"Student not found."});
+        return { success: true, archived: true };
       }),
-    
+
     // Add a note to a student's profile
-    addNote: protectedProcedure
+    addNote: orgScopedProcedure
       .input(z.object({
         studentId: z.number(),
-        content: z.string(),
+        content: z.string().trim().min(1).max(15000),
         noteType: z.enum(['manual', 'extraction', 'action_item', 'follow_up']).default('manual'),
         priority: z.enum(['low', 'medium', 'high']).optional(),
         sourceConversationId: z.number().optional(),
@@ -2197,21 +1591,21 @@ export const appRouter = router({
           studentId: input.studentId,
           content: input.content,
           noteType: input.noteType,
-          priority: input.priority || 'medium',
-          createdById: ctx.user.id,
+          isPinned: input.priority === "high" ? 1 : 0,
+          createdBy: ctx.user.id,
           createdByName: ctx.user.name || 'Unknown',
-          sourceConversationId: input.sourceConversationId || null,
+
         });
         
         return { 
           success: true, 
-          noteId: result.insertId,
+          noteId: result[0].insertId,
           studentName: `${student[0].firstName} ${student[0].lastName}`
         };
       }),
     
     // Get notes for a student
-    getNotes: protectedProcedure
+    getNotes: orgScopedProcedure
       .input(z.object({
         studentId: z.number(),
       }))
@@ -2229,13 +1623,13 @@ export const appRouter = router({
         const notes = await db.select()
           .from(studentNotes)
           .where(eq(studentNotes.studentId, input.studentId))
-          .orderBy(desc(studentNotes.createdAt));
+          .orderBy(desc(studentNotes.isPinned),desc(studentNotes.createdAt),desc(studentNotes.id));
         
         return notes;
       }),
     
     // Mark a note as completed
-    completeNote: protectedProcedure
+    completeNote: orgScopedProcedure
       .input(z.object({
         noteId: z.number(),
         isCompleted: z.boolean(),
@@ -2249,25 +1643,25 @@ export const appRouter = router({
         if (!db) throw new Error('Database not available');
         
         const orgId=ctx.currentOrganizationId;if(!orgId)throw new Error('No organization context');
-        const [note]=await db.select({id:studentNotes.id}).from(studentNotes).innerJoin(students,eq(studentNotes.studentId,students.id)).where(and(eq(studentNotes.id,input.noteId),eq(students.organizationId,orgId))).limit(1);
+        const [note]=await db.select({id:studentNotes.id,noteType:studentNotes.noteType}).from(studentNotes).innerJoin(students,eq(studentNotes.studentId,students.id)).where(and(eq(studentNotes.id,input.noteId),eq(students.organizationId,orgId))).limit(1);
         if(!note)throw new Error('Note not found');
+        // The notes table stores a 20-character noteType, not isCompleted/completedAt.
+        const kind=note.noteType.replace(/_done$/,"");
+        if(!["follow_up","action_item"].includes(kind))throw new TRPCError({code:"BAD_REQUEST",message:"Only tasks can be marked complete."});
         await db.update(studentNotes)
-          .set({ 
-            isCompleted: input.isCompleted ? 1 : 0,
-            completedAt: input.isCompleted ? new Date() : null
-          })
+          .set({noteType:input.isCompleted?kind+"_done":kind})
           .where(eq(studentNotes.id, input.noteId));
-        
+
         return { success: true };
       }),
     
     // Enhanced Students Dashboard Procedures
     
     // Get students with pagination, search, and filters
-    getListWithFilters: protectedProcedure
+    getListWithFilters: orgScopedProcedure
       .input(z.object({
-        page: z.number().default(1),
-        limit: z.number().default(20),
+        page: z.number().int().positive().default(1),
+        limit: z.number().int().positive().max(500).default(20),
         search: z.string().optional(),
         status: z.string().optional(),
         program: z.string().optional(),
@@ -2324,26 +1718,15 @@ export const appRouter = router({
           conditions.push(eq(students.beltRank, input.beltRank));
         }
         
-        // Get total count
-        let countQuery = db.select({ count: sql`COUNT(*) as count` })
-          .from(students);
-        if (conditions.length > 0) {
-          // Always use and() to combine conditions, even if there's only one
-          countQuery = countQuery.where(and(...conditions));
-        }
-        const countResult = await countQuery;
-        const total = countResult[0]?.count || 0;
-        
-        // Determine sort column
-        let sortColumn = students.firstName;
-        if (input.sortBy === 'enrollment') sortColumn = students.createdAt;
-        if (input.sortBy === 'status') sortColumn = students.status;
-        
+        const [totals] = await db.select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
+          .from(students).where(and(...conditions));
+        const total = totals?.count ?? 0;
+        const sortColumn = input.sortBy==="enrollment"?students.createdAt:input.sortBy==="status"?students.status:students.firstName;
         const sortFn = input.sortOrder === 'desc' ? desc : asc;
         
         // Get paginated results
         const offset = (input.page - 1) * input.limit;
-        let query = db.select({
+        const query = db.select({
           id: students.id,
           firstName: students.firstName,
           lastName: students.lastName,
@@ -2369,14 +1752,10 @@ export const appRouter = router({
           guardianPhone: students.guardianPhone,
           guardianEmail: students.guardianEmail,
           organizationId: students.organizationId,
-          lastAttendedAt: lastAttendance,
+          // Keep the student ID qualified inside the attendance subquery.
+          lastAttendedAt: sql<string|null>`${lastAttendance}`,
           atRisk: sql<number>`CASE WHEN ${riskCondition} THEN 1 ELSE 0 END`,
-        })
-          .from(students);
-        if (conditions.length > 0) {
-          // Always use and() to combine conditions, even if there's only one
-          query = query.where(and(...conditions));
-        }
+        }).from(students).where(and(...conditions));
         const result = await query
           .orderBy(sortFn(sortColumn), asc(students.id))
           .limit(input.limit)
@@ -2386,7 +1765,7 @@ export const appRouter = router({
       }),
     
     // Get student analytics and KPI metrics
-    getAnalytics: protectedProcedure
+    getAnalytics: orgScopedProcedure
       .input(z.void())
       .query(async ({ ctx }) => {
         const { getDb } = await import("./db");
@@ -2492,36 +1871,16 @@ export const appRouter = router({
         }
       }),
     
-    // Get students by segment
-    getBySegment: protectedProcedure
-      .input(z.object({ segmentId: z.number() }))
-      .query(async ({ input, ctx }) => {
-        const { getDb } = await import("./db");
-        const { studentSegmentMembers, students } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const members = await db.select({ studentId: studentSegmentMembers.studentId })
-          .from(studentSegmentMembers)
-          .where(eq(studentSegmentMembers.segmentId, input.segmentId));
-        
-        const studentIds = members.map(m => m.studentId);
-        if (studentIds.length === 0) return [];
-        
-        const result = await db.select()
-          .from(students)
-          .where(eq(students.organizationId, ctx.currentOrganizationId));
-        
-        return result.filter(s => studentIds.includes(s.id));
-      }),
-    
+    // The old saved-membership table was dropped in migration 0059.
+    getBySegment: orgScopedProcedure.query(() => {
+      throw new TRPCError({code:"NOT_IMPLEMENTED",message:"Saved segments were retired. Use the student roster filters instead."});
+    }),
+
     // Upload photo and save to student record
     // NOTE: Photos are stored as base64 data URLs directly in the database
     // because the S3/CloudFront storage doesn't support public access.
     // This approach works well for profile photos which are typically small (<500KB after compression)
-    uploadPhotoToStudent: protectedProcedure
+    uploadPhotoToStudent: orgScopedProcedure
       .input(z.object({
         studentId: z.number(),
         base64Data: z.string(), // base64 encoded image data (without data:image prefix)
@@ -2530,7 +1889,7 @@ export const appRouter = router({
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { students } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
+        const { eq, and } = await import("drizzle-orm");
         
         const db = await getDb();
         if (!db) throw new Error('Database not available');
@@ -2542,7 +1901,7 @@ export const appRouter = router({
         
         // Verify student exists and belongs to user's organization
         const [student] = await db.select().from(students).where(
-          eq(students.id, input.studentId)
+          and(eq(students.id,input.studentId),eq(students.organizationId,orgId))
         );
         if (!student || student.organizationId !== orgId) {
           throw new Error('Student not found or does not belong to your organization');
@@ -2569,7 +1928,7 @@ export const appRouter = router({
         const dataUrl = `data:${effectiveMimeType};base64,${input.base64Data}`;
         
         // Update student record with data URL
-        await db.update(students).set({ photoUrl: dataUrl }).where(eq(students.id, input.studentId));
+        await db.update(students).set({ photoUrl: dataUrl }).where(and(eq(students.id,input.studentId),eq(students.organizationId,orgId)));
         
         console.log(`[Photo Upload] Student ${input.studentId}: Photo saved as data URL (${Math.round(estimatedSize / 1024)}KB)`);
         
@@ -2577,14 +1936,14 @@ export const appRouter = router({
       }),
     
     // Remove photo from student (revert to initials)
-    removePhoto: protectedProcedure
+    removePhoto: orgScopedProcedure
       .input(z.object({
         studentId: z.number(),
       }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { students } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
+        const { eq, and } = await import("drizzle-orm");
         
         const db = await getDb();
         if (!db) throw new Error('Database not available');
@@ -2595,19 +1954,19 @@ export const appRouter = router({
         }
         
         // Verify student exists and belongs to user's organization
-        const [student] = await db.select().from(students).where(eq(students.id, input.studentId));
+        const [student] = await db.select().from(students).where(and(eq(students.id,input.studentId),eq(students.organizationId,orgId)));
         if (!student || student.organizationId !== orgId) {
           throw new Error('Student not found or does not belong to your organization');
         }
         
         // Remove photo URL
-        await db.update(students).set({ photoUrl: null }).where(eq(students.id, input.studentId));
+        await db.update(students).set({ photoUrl: null }).where(and(eq(students.id,input.studentId),eq(students.organizationId,orgId)));
         
         return { success: true };
       }),
     
     // Get student detail with related data
-    getDetail: protectedProcedure
+    getDetail: orgScopedProcedure
       .input(z.object({ id: z.number() }))
       .output(z.union([
         z.object({
@@ -2674,7 +2033,7 @@ export const appRouter = router({
           }
           
           // Get attendance - with error handling
-          let attendance = [];
+          let attendance: (typeof studentAttendance.$inferSelect)[] = [];
           try {
             attendance = await db.select()
               .from(studentAttendance)
@@ -2699,7 +2058,7 @@ export const appRouter = router({
           }
           
           // Get tuition - with error handling
-          let tuition = [];
+          let tuition: (typeof studentTuition.$inferSelect)[] = [];
           try {
             tuition = await db.select()
               .from(studentTuition)
@@ -2723,284 +2082,18 @@ export const appRouter = router({
         }
       }),
     
-    // Request student deletion (staff with permission)
-    requestDeletion: protectedProcedure
-      .input(z.object({
-        studentId: z.number(),
-        reason: z.string().min(10, 'Reason must be at least 10 characters'),
-        password: z.string(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import("./db");
-        const { students, studentDeletionRequests, auditLogs } = await import("../drizzle/schema");
-        const { eq, and } = await import("drizzle-orm");
-        const bcrypt = await import("bcryptjs");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const orgId = ctx.currentOrganizationId;
-        if (!orgId) throw new Error('No organization context');
-        
-        // Check permission
-        if (!ctx.user.permissions?.includes('students.delete.request')) {
-          throw new Error('Permission denied: students.delete.request required');
-        }
-        
-        // Verify password
-        const isPasswordValid = await bcrypt.compare(input.password, ctx.user.passwordHash || '');
-        if (!isPasswordValid) {
-          throw new Error('Invalid password');
-        }
-        
-        // Get student to check if paying member
-        const [student] = await db.select().from(students).where(
-          and(
-            eq(students.id, input.studentId),
-            eq(students.organizationId, orgId)
-          )
-        );
-        
-        if (!student) throw new Error('Student not found');
-        
-        // Check if student is paying member
-        const isPayingMember = student.membershipStatus === 'Active' || student.membershipStatus === 'Premium';
-        
-        // Create deletion request
-        const result = await db.insert(studentDeletionRequests).values({
-          orgId,
-          studentId: input.studentId,
-          requestedByUserId: ctx.user.id,
-          status: 'pending',
-          reason: input.reason,
-          isPayingMemberAtRequestTime: isPayingMember ? 1 : 0,
-        });
-        
-        // Log audit event
-        await db.insert(auditLogs).values({
-          orgId,
-          actorUserId: ctx.user.id,
-          actorName: ctx.user.name || 'Unknown',
-          eventType: 'DELETE_REQUESTED',
-          studentId: input.studentId,
-          studentName: `${student.firstName} ${student.lastName}`,
-          deletionRequestId: result.insertId,
-          description: `Deletion requested: ${input.reason}`,
-        });
-        
-        return {
-          success: true,
-          requestId: result.insertId,
-          message: 'Deletion request submitted. Awaiting owner approval.',
-        };
-      }),
-    
-    // List pending deletion requests (owner only)
-    listDeletionRequests: protectedProcedure
-      .input(z.object({
-        status: z.enum(['pending', 'approved', 'denied', 'executed', 'expired']).optional(),
-      }).optional())
-      .query(async ({ input, ctx }) => {
-        const { getDb } = await import("./db");
-        const { studentDeletionRequests, students } = await import("../drizzle/schema");
-        const { eq, and, desc } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const orgId = ctx.currentOrganizationId;
-        if (!orgId) throw new Error('No organization context');
-        
-        // Check permission
-        if (!ctx.user.permissions?.includes('students.delete.viewRequests')) {
-          throw new Error('Permission denied: students.delete.viewRequests required');
-        }
-        
-        const conditions = [eq(studentDeletionRequests.orgId, orgId)];
-        if (input?.status) {
-          conditions.push(eq(studentDeletionRequests.status, input.status));
-        }
-        
-        const requests = await db.select({
-          id: studentDeletionRequests.id,
-          studentId: studentDeletionRequests.studentId,
-          studentName: students.firstName,
-          studentLastName: students.lastName,
-          requestedByUserId: studentDeletionRequests.requestedByUserId,
-          approvedByUserId: studentDeletionRequests.approvedByUserId,
-          status: studentDeletionRequests.status,
-          reason: studentDeletionRequests.reason,
-          isPayingMemberAtRequestTime: studentDeletionRequests.isPayingMemberAtRequestTime,
-          billingDecision: studentDeletionRequests.billingDecision,
-          createdAt: studentDeletionRequests.createdAt,
-          updatedAt: studentDeletionRequests.updatedAt,
-        })
-        .from(studentDeletionRequests)
-        .leftJoin(students, eq(studentDeletionRequests.studentId, students.id))
-        .where(and(...conditions))
-        .orderBy(desc(studentDeletionRequests.createdAt));
-        
-        return requests;
-      }),
-    
-    // Approve deletion request (owner only)
-    approveDeletion: protectedProcedure
-      .input(z.object({
-        requestId: z.number(),
-        password: z.string(),
-        billingDecision: z.enum(['cancel_subscription', 'keep_active', 'abort']),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import("./db");
-        const { studentDeletionRequests, students, auditLogs } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        const bcrypt = await import("bcryptjs");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const orgId = ctx.currentOrganizationId;
-        if (!orgId) throw new Error('No organization context');
-        
-        // Check permission
-        if (!ctx.user.permissions?.includes('students.delete.approve')) {
-          throw new Error('Permission denied: students.delete.approve required');
-        }
-        
-        // Verify password
-        const isPasswordValid = await bcrypt.compare(input.password, ctx.user.passwordHash || '');
-        if (!isPasswordValid) {
-          throw new Error('Invalid password');
-        }
-        
-        // Get deletion request
-        const [request] = await db.select().from(studentDeletionRequests)
-          .where(eq(studentDeletionRequests.id, input.requestId));
-        
-        if (!request) throw new Error('Deletion request not found');
-        if (request.orgId !== orgId) throw new Error('Unauthorized');
-        
-        // If paying member and abort decision, deny the request
-        if (request.isPayingMemberAtRequestTime && input.billingDecision === 'abort') {
-          await db.update(studentDeletionRequests)
-            .set({ status: 'denied', updatedAt: new Date() })
-            .where(eq(studentDeletionRequests.id, input.requestId));
-          
-          await db.insert(auditLogs).values({
-            orgId,
-            actorUserId: ctx.user.id,
-            actorName: ctx.user.name || 'Unknown',
-            eventType: 'DELETE_DENIED',
-            studentId: request.studentId,
-            deletionRequestId: input.requestId,
-            description: 'Deletion aborted due to billing decision',
-          });
-          
-          return { success: true, message: 'Deletion request denied' };
-        }
-        
-        // Approve the request
-        await db.update(studentDeletionRequests)
-          .set({
-            status: 'approved',
-            approvedByUserId: ctx.user.id,
-            billingDecision: input.billingDecision,
-            updatedAt: new Date(),
-          })
-          .where(eq(studentDeletionRequests.id, input.requestId));
-        
-        // Log approval
-        await db.insert(auditLogs).values({
-          orgId,
-          actorUserId: ctx.user.id,
-          actorName: ctx.user.name || 'Unknown',
-          eventType: 'DELETE_APPROVED',
-          studentId: request.studentId,
-          deletionRequestId: input.requestId,
-          description: `Deletion approved. Billing decision: ${input.billingDecision}`,
-        });
-        
-        // Perform soft delete
-        await db.update(students)
-          .set({
-            deletedAt: new Date(),
-            deletedByUserId: ctx.user.id,
-            deletionRequestId: input.requestId,
-          })
-          .where(eq(students.id, request.studentId));
-        
-        // Log execution
-        await db.insert(auditLogs).values({
-          orgId,
-          actorUserId: ctx.user.id,
-          actorName: ctx.user.name || 'Unknown',
-          eventType: 'DELETE_EXECUTED',
-          studentId: request.studentId,
-          deletionRequestId: input.requestId,
-          description: 'Student soft deleted',
-        });
-        
-        // Update request status to executed
-        await db.update(studentDeletionRequests)
-          .set({ status: 'executed', updatedAt: new Date() })
-          .where(eq(studentDeletionRequests.id, input.requestId));
-        
-        return { success: true, message: 'Student deleted successfully' };
-      }),
-    
-    // Deny deletion request (owner only)
-    denyDeletion: protectedProcedure
-      .input(z.object({
-        requestId: z.number(),
-        reason: z.string().optional(),
-      }))
-      .mutation(async ({ input, ctx }) => {
-        const { getDb } = await import("./db");
-        const { studentDeletionRequests, auditLogs } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const orgId = ctx.currentOrganizationId;
-        if (!orgId) throw new Error('No organization context');
-        
-        // Check permission
-        if (!ctx.user.permissions?.includes('students.delete.approve')) {
-          throw new Error('Permission denied: students.delete.approve required');
-        }
-        
-        // Get deletion request
-        const [request] = await db.select().from(studentDeletionRequests)
-          .where(eq(studentDeletionRequests.id, input.requestId));
-        
-        if (!request) throw new Error('Deletion request not found');
-        if (request.orgId !== orgId) throw new Error('Unauthorized');
-        
-        // Deny the request
-        await db.update(studentDeletionRequests)
-          .set({ status: 'denied', updatedAt: new Date() })
-          .where(eq(studentDeletionRequests.id, input.requestId));
-        
-        // Log denial
-        await db.insert(auditLogs).values({
-          orgId,
-          actorUserId: ctx.user.id,
-          actorName: ctx.user.name || 'Unknown',
-          eventType: 'DELETE_DENIED',
-          studentId: request.studentId,
-          deletionRequestId: input.requestId,
-          description: input.reason || 'Deletion request denied',
-        });
-        
-        return { success: true, message: 'Deletion request denied' };
-      }),
+    // Migration 0059 retired deletion requests. Do not accept passwords,
+    // process payments, or delete student records through legacy clients.
+    requestDeletion: orgScopedProcedure.mutation(retiredDeletion),
+    listDeletionRequests: orgScopedProcedure.query(retiredDeletion),
+    approveDeletion: orgScopedProcedure.mutation(retiredDeletion),
+    denyDeletion: orgScopedProcedure.mutation(retiredDeletion),
 
   }),
 
   kai: router({
     // Get all conversations for the current user (excludes soft-deleted)
-    getConversations: protectedProcedure
+    getConversations: orgScopedProcedure
       .input(z.void())
       .query(async ({ ctx }) => {
         const { getDb } = await import("./db");
@@ -3010,23 +2103,21 @@ export const appRouter = router({
         const db = await getDb();
         if (!db) throw new Error("Database not available");
         
-        console.log('[kai.getConversations] Fetching conversations for user:', ctx.user.id);
         
         // Filter out soft-deleted conversations (deletedAt is null)
         const conversations = await db.select()
           .from(kaiConversations)
           .where(and(
-            eq(kaiConversations.userId, ctx.user.id),
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
             isNull(kaiConversations.deletedAt)
           ))
           .orderBy(desc(kaiConversations.lastMessageAt));
         
-        console.log('[kai.getConversations] Found conversations:', conversations.length);
         return conversations;
       }),
 
     // Get messages for a specific conversation
-    getMessages: protectedProcedure
+    getMessages: orgScopedProcedure
       .input(z.object({ conversationId: z.number().positive() }))
       .query(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -3043,7 +2134,7 @@ export const appRouter = router({
             .from(kaiConversations)
             .where(and(
               eq(kaiConversations.id, input.conversationId),
-              eq(kaiConversations.userId, ctx.user.id)
+              eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId)
             ))
             .limit(1);
           
@@ -3076,7 +2167,7 @@ export const appRouter = router({
       }),
 
     // Create a new conversation
-    createConversation: protectedProcedure
+    createConversation: orgScopedProcedure
       .input(z.object({
         title: z.string().optional(),
       }).nullish())
@@ -3097,7 +2188,7 @@ export const appRouter = router({
         }
         
         try {
-          const payload = {
+          const payload: typeof kaiConversations.$inferInsert = {
             organizationId: ctx.currentOrganizationId,
             userId: ctx.user.id,
             title: input?.title || "New Conversation",
@@ -3110,11 +2201,9 @@ export const appRouter = router({
             participantIds: JSON.stringify([ctx.user.id]),
           };
           
-          console.log('[kai.createConversation] Inserting conversation with payload:', JSON.stringify(payload, null, 2));
           
           const [result] = await db.insert(kaiConversations).values(payload);
           
-          console.log('[kai.createConversation] Conversation created with ID:', result.insertId, 'orgId:', ctx.currentOrganizationId);
           return { id: result.insertId };
         } catch (error: any) {
           console.error('[kai.createConversation] Database error:', {
@@ -3135,7 +2224,7 @@ export const appRouter = router({
       }),
 
     // Add a message to a conversation
-    addMessage: protectedProcedure
+    addMessage: orgScopedProcedure
       .input(z.object({
         conversationId: z.number(),
         role: z.enum(["user", "assistant", "system"]),
@@ -3147,18 +2236,13 @@ export const appRouter = router({
         const { kaiConversations, kaiMessages } = await import("../drizzle/schema");
         const { eq, and } = await import("drizzle-orm");
         const { TRPCError } = await import("@trpc/server");
-        const { enforceFeatureAccess, deductCredits } = await import("./creditMiddleware");
+
         
         const db = await getDb();
         if (!db) throw new Error("Database not available");
         
-        console.log('[kai.addMessage] Adding message to conversation:', input.conversationId, 'userId:', ctx.user.id, 'orgId:', ctx.currentOrganizationId);
         
         try {
-          // Check subscription and credits for chat feature
-          if (input.role === 'user') {
-            await enforceFeatureAccess(ctx.currentOrganizationId, 'CHAT_MESSAGE');
-          }
           // Verify user owns this conversation - use select() with proper column selection
           const conversations = await db.select({
             id: kaiConversations.id,
@@ -3171,7 +2255,7 @@ export const appRouter = router({
             .from(kaiConversations)
             .where(and(
               eq(kaiConversations.id, input.conversationId),
-              eq(kaiConversations.userId, ctx.user.id)
+              eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId)
             ))
             .limit(1);
           
@@ -3184,7 +2268,6 @@ export const appRouter = router({
             });
           }
           
-          console.log('[kai.addMessage] Conversation found:', conversation.id);
           
           // Insert the message with explicit organizationId from conversation
           const [result] = await db.insert(kaiMessages).values({
@@ -3195,20 +2278,6 @@ export const appRouter = router({
             metadata: input.metadata,
           });
           
-          console.log('[kai.addMessage] Message saved with ID:', result.insertId);
-          
-          // Deduct credits for user messages
-          if (input.role === 'user') {
-            const deductResult = await deductCredits(
-              conversation.organizationId,
-              ctx.user.id,
-              'CHAT_MESSAGE',
-              { conversationId: input.conversationId, messageId: result.insertId }
-            );
-            if (!deductResult.success) {
-              console.warn('[kai.addMessage] Credit deduction warning:', deductResult.error);
-            }
-          }
           
           // Update conversation with preview and timestamp
           const preview = input.content.substring(0, 200);
@@ -3226,7 +2295,6 @@ export const appRouter = router({
             .set(updateData)
             .where(eq(kaiConversations.id, input.conversationId));
           
-          console.log('[kai.addMessage] Conversation updated');
           return { id: result.insertId };
         } catch (error) {
           console.error('[kai.addMessage] Error:', error);
@@ -3239,7 +2307,7 @@ export const appRouter = router({
       }),
 
     // Update conversation (title, status, category, priority)
-    updateConversation: protectedProcedure
+    updateConversation: orgScopedProcedure
       .input(z.object({
         id: z.number(),
         title: z.string().optional(),
@@ -3261,14 +2329,14 @@ export const appRouter = router({
           .set(updates)
           .where(and(
             eq(kaiConversations.id, id),
-            eq(kaiConversations.userId, ctx.user.id)
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId)
           ));
         
         return { success: true };
       }),
 
     // Soft-delete a conversation (sets deletedAt timestamp)
-    deleteConversation: protectedProcedure
+    deleteConversation: orgScopedProcedure
       .input(z.object({ id: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -3283,7 +2351,7 @@ export const appRouter = router({
           .from(kaiConversations)
           .where(and(
             eq(kaiConversations.id, input.id),
-            eq(kaiConversations.userId, ctx.user.id),
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
             isNull(kaiConversations.deletedAt)
           ))
           .limit(1);
@@ -3297,14 +2365,14 @@ export const appRouter = router({
           .set({ deletedAt:new Date().toISOString() })
           .where(and(
             eq(kaiConversations.id, input.id),
-            eq(kaiConversations.userId, ctx.user.id)
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId)
           ));
         
         return { success: true, id: input.id };
       }),
 
     // Archive a conversation (sets status to 'archived')
-    archiveConversation: protectedProcedure
+    archiveConversation: orgScopedProcedure
       .input(z.object({ id: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -3319,7 +2387,7 @@ export const appRouter = router({
           .from(kaiConversations)
           .where(and(
             eq(kaiConversations.id, input.id),
-            eq(kaiConversations.userId, ctx.user.id),
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
             isNull(kaiConversations.deletedAt)
           ))
           .limit(1);
@@ -3333,14 +2401,14 @@ export const appRouter = router({
           .set({ archivedAt:new Date().toISOString() })
           .where(and(
             eq(kaiConversations.id, input.id),
-            eq(kaiConversations.userId, ctx.user.id)
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId)
           ));
         
         return { success: true, id: input.id };
       }),
 
     // Unarchive a conversation (sets status back to 'active')
-    unarchiveConversation: protectedProcedure
+    unarchiveConversation: orgScopedProcedure
       .input(z.object({ id: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -3355,7 +2423,7 @@ export const appRouter = router({
           .from(kaiConversations)
           .where(and(
             eq(kaiConversations.id, input.id),
-            eq(kaiConversations.userId, ctx.user.id),
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
             isNull(kaiConversations.deletedAt)
           ))
           .limit(1);
@@ -3369,14 +2437,14 @@ export const appRouter = router({
           .set({ archivedAt: null })
           .where(and(
             eq(kaiConversations.id, input.id),
-            eq(kaiConversations.userId, ctx.user.id)
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId)
           ));
         
         return { success: true, id: input.id };
       }),
 
     // Rename a conversation
-    renameConversation: protectedProcedure
+    renameConversation: orgScopedProcedure
       .input(z.object({ id: z.number(), title: z.string().min(1).max(500) }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -3391,7 +2459,7 @@ export const appRouter = router({
           .from(kaiConversations)
           .where(and(
             eq(kaiConversations.id, input.id),
-            eq(kaiConversations.userId, ctx.user.id),
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
             isNull(kaiConversations.deletedAt)
           ))
           .limit(1);
@@ -3405,14 +2473,14 @@ export const appRouter = router({
           .set({ title: input.title.trim() })
           .where(and(
             eq(kaiConversations.id, input.id),
-            eq(kaiConversations.userId, ctx.user.id)
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId)
           ));
         
         return { success: true, id: input.id, title: input.title.trim() };
       }),
 
     // Summarize a conversation using AI
-    summarizeConversation: protectedProcedure
+    summarizeConversation: orgScopedProcedure
       .input(z.object({ conversationId: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -3428,7 +2496,7 @@ export const appRouter = router({
           .from(kaiConversations)
           .where(and(
             eq(kaiConversations.id, input.conversationId),
-            eq(kaiConversations.userId, ctx.user.id),
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
             isNull(kaiConversations.deletedAt)
           ))
           .limit(1);
@@ -3440,7 +2508,7 @@ export const appRouter = router({
         // Get all messages in the conversation
         const messages = await db.select()
           .from(kaiMessages)
-          .where(eq(kaiMessages.conversationId, input.conversationId))
+          .where(and(eq(kaiMessages.conversationId, input.conversationId), isNull(kaiMessages.deletedAt)))
           .orderBy(kaiMessages.createdAt);
         
         if (messages.length === 0) {
@@ -3496,7 +2564,7 @@ Format the summary with clear sections and bullet points where appropriate. Keep
       }),
 
     // Extract structured data from a conversation using AI
-    extractConversation: protectedProcedure
+    extractConversation: orgScopedProcedure
       .input(z.object({ conversationId: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -3512,7 +2580,7 @@ Format the summary with clear sections and bullet points where appropriate. Keep
           .from(kaiConversations)
           .where(and(
             eq(kaiConversations.id, input.conversationId),
-            eq(kaiConversations.userId, ctx.user.id),
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
             isNull(kaiConversations.deletedAt)
           ))
           .limit(1);
@@ -3524,7 +2592,7 @@ Format the summary with clear sections and bullet points where appropriate. Keep
         // Get all messages in the conversation
         const messages = await db.select()
           .from(kaiMessages)
-          .where(eq(kaiMessages.conversationId, input.conversationId))
+          .where(and(eq(kaiMessages.conversationId, input.conversationId), isNull(kaiMessages.deletedAt)))
           .orderBy(kaiMessages.createdAt);
         
         if (messages.length === 0) {
@@ -3643,7 +2711,9 @@ Return the data as a structured JSON object.`
         
         let extractedData;
         try {
-          extractedData = JSON.parse(response.choices[0]?.message?.content || '{}');
+          const result = response.choices[0]?.message?.content;
+          if (typeof result !== "string") throw new Error("Invalid analysis response");
+          extractedData = JSON.parse(result);
         } catch {
           extractedData = {
             actionItems: [],
@@ -3786,7 +2856,7 @@ Return the data as a structured JSON object.`
         };
       }),
 
-    generateSpeech: publicProcedure
+    generateSpeech: orgScopedProcedure
       .input(z.object({
         text: z.string(),
         voiceId: z.string().optional(),
@@ -3836,9 +2906,9 @@ Return the data as a structured JSON object.`
         }
       }),
 
-    chat: publicProcedure
+    chat: orgScopedProcedure
       .input(z.object({
-        message: z.string(),
+        message: z.string().trim().min(1).max(24000),
         avatarName: z.string().optional(),
         conversation_id: z.string().optional(),
         context: z.any().optional(),
@@ -3854,210 +2924,40 @@ Return the data as a structured JSON object.`
           throw new Error('Input is required for kai.chat mutation');
         }
         
-        const { message, avatarName = 'Kai', conversationHistory = [], organizationId } = input;
+        const { message, avatarName = 'Kai', conversationHistory = [] } = input;
+        const organizationId = ctx.currentOrganizationId;
         
-        console.log('[Kai Chat] Input received:', { message, avatarName, hasHistory: conversationHistory.length > 0, organizationId });
-        console.log('[Kai Chat] User message:', message);
         
-        // Check credit balance before processing (if organizationId provided)
-        if (organizationId) {
-          const { checkSufficientBalance, CREDIT_COSTS } = await import("./creditConsumption");
-          const balanceCheck = await checkSufficientBalance(organizationId, CREDIT_COSTS.KAI_CHAT);
-          
-          if (!balanceCheck.sufficient) {
-            throw new Error(balanceCheck.message || "Insufficient credits for Kai chat");
-          }
-          
-          // Log warning if balance is low
-          if (balanceCheck.message) {
-            console.warn('[Kai Chat] Credit warning:', balanceCheck.message);
-          }
-        }
-        
-        // Use OpenAI GPT-4 for conversational AI
-        const { chatWithKai } = await import("./services/openai");
-        const { processAbsenceReportQuery } = await import("./services/absenceReportWrapper");
-        
-        try {
-          const aiResponse = await chatWithKai(message, conversationHistory, avatarName);
-          console.log('[Kai Chat] AI response:', JSON.stringify(aiResponse, null, 2));
-          
-          // Check if this is an absence report query and wrap data for InfoPanel
-          const db = await getDb();
-          if (db && ctx.currentOrganizationId) {
-            const absenceBlocks = await processAbsenceReportQuery(message, db, ctx.currentOrganizationId);
-            if (absenceBlocks && absenceBlocks.length > 0) {
-              console.log('[Kai Chat] Absence report blocks detected, adding to ui_blocks');
-              aiResponse.ui_blocks = [...(aiResponse.ui_blocks || []), ...absenceBlocks];
-            }
-          }
-          
-          // If GPT-4 wants to call functions, execute them
-          if (aiResponse.functionCalls && aiResponse.functionCalls.length > 0) {
-            console.log('[Kai Chat] Function calls detected:', aiResponse.functionCalls.length);
-            const functionResults: any[] = [];
-            
-            for (const call of aiResponse.functionCalls) {
-              console.log('[Kai Chat] Executing function:', call.name, 'with args:', call.arguments);
-              console.log('[Kai Chat] Context:', { userId: ctx.userId, orgId: ctx.currentOrganizationId });
-              const result = await executeCRMFunction(call.name, call.arguments, ctx);
-              console.log('[Kai Chat] Function result:', JSON.stringify(result, null, 2));
-              functionResults.push(result);
-            }
-            
-            // Return the AI response with function results
-            const formatted = formatFunctionResults(functionResults);
-            return {
-              response: aiResponse.response || formatted.text,
-              action_result: functionResults[0], // For backwards compatibility
-              ui_blocks: formatted.ui_blocks,
-            };
-          }
-          
-          // Deduct credits after successful response (if organizationId provided)
-          if (organizationId) {
-            const { deductCredits, CREDIT_COSTS } = await import("./creditConsumption");
-            const deductResult = await deductCredits({
-              organizationId,
-              amount: CREDIT_COSTS.KAI_CHAT,
-              taskType: 'kai_chat' as const,
-              description: `Kai chat: "${message.substring(0, 50)}${message.length > 50 ? '...' : ''}"`,
-              metadata: {
-                messageLength: message.length,
-                responseLength: aiResponse.response?.length || 0,
-                hasFunctionCalls: false,
-              },
-            });
-            
-            if (!deductResult.success) {
-              console.error('[Kai Chat] Failed to deduct credits:', deductResult.error);
-            } else {
-              console.log('[Kai Chat] Credits deducted. New balance:', deductResult.newBalance);
-            }
-          }
-          
-          // Return response with ui_blocks for InfoPanel population
-          return {
-            response: aiResponse.response,
-            ui_blocks: aiResponse.ui_blocks || [],
-          };
-        } catch (error) {
-          console.error('[Kai Chat] Error caught:', error);
-          console.error('[Kai Chat] Error stack:', error instanceof Error ? error.stack : 'No stack trace');
-          console.error('[Kai Chat] Error message:', error instanceof Error ? error.message : String(error));
-          // Fallback to keyword-based parsing if OpenAI fails
-          const lowerMessage = message.toLowerCase();
-        
-        // Student lookup
-        if (lowerMessage.includes('find') || lowerMessage.includes('lookup') || lowerMessage.includes('search')) {
-          const { searchStudents } = await import("./db");
-          
-          // Extract potential name from message
-          const words = message.split(' ');
-          const nameQuery = words.slice(1).join(' '); // Skip first word (find/lookup/search)
-          
-          const students = await searchStudents(nameQuery);
-          
-          if (students.length > 0) {
-            const student = students[0];
-            return {
-              response: `I found ${student.firstName} ${student.lastName}'s information. Here are the details:`,
-              action_result: {
-                type: "student_lookup",
-                student: {
-                  first_name: student.firstName,
-                  last_name: student.lastName,
-                  belt_rank: student.beltRank,
-                  status: student.status,
-                  email: student.email,
-                  phone: student.phone,
-                  age: student.age,
-                  membership_status: student.membershipStatus,
-                }
-              }
-            };
-          } else {
-            return {
-              response: `I couldn't find any students matching "${nameQuery}". Please try a different name or check the spelling.`
-            };
-          }
-        }
-        
-        // Stats queries
-        if (lowerMessage.includes('how many students') || lowerMessage.includes('total students')) {
-          const { getDashboardStats } = await import("./db");
-          const stats = await getDashboardStats();
-          return {
-            response: `You currently have ${stats?.total_students || 0} active students in your dojo.`
-          };
-        }
-        
-        if (lowerMessage.includes('revenue') || lowerMessage.includes('money')) {
-          const { getDashboardStats } = await import("./db");
-          const stats = await getDashboardStats();
-          return {
-            response: `Your monthly revenue is $${stats?.monthly_revenue || 0}.`
-          };
-        }
-        
-        if (lowerMessage.includes('leads')) {
-          const { getDashboardStats } = await import("./db");
-          const stats = await getDashboardStats();
-          return {
-            response: `You have ${stats?.total_leads || 0} active leads in your pipeline.`
-          };
-        }
-        
-        // Kiosk check-ins
-        if (lowerMessage.includes('check-in') || lowerMessage.includes('checkin') || lowerMessage.includes('check in')) {
-          const { getKioskCheckIns } = await import("./db");
-          const checkIns = await getKioskCheckIns();
-          return {
-            response: `There have been ${checkIns?.length || 0} check-ins today at the kiosk.`
-          };
-        }
-        
-        // Kiosk visitors
-        if (lowerMessage.includes('visitor') || lowerMessage.includes('new visitor')) {
-          const { getKioskVisitors } = await import("./db");
-          const visitors = await getKioskVisitors();
-          return {
-            response: `You have ${visitors?.length || 0} new visitors today.`
-          };
-        }
-        
-        // Waivers
-        if (lowerMessage.includes('waiver')) {
-          const { getKioskWaivers } = await import("./db");
-          const waivers = await getKioskWaivers();
-          return {
-            response: `${waivers?.length || 0} waivers have been signed today.`
-          };
-        }
-        
-        // Classes
-        if (lowerMessage.includes('class') && (lowerMessage.includes('today') || lowerMessage.includes('schedule'))) {
-          return {
-            response: "Today's class schedule: 4:00 PM - Kids Karate (Ages 6-12), 5:30 PM - Teen Martial Arts, 7:00 PM - Adult Kickboxing. Would you like more details about any class?"
-          };
-        }
-        
-        // Greeting responses
-        if (lowerMessage.includes('hello') || lowerMessage.includes('hi ') || lowerMessage === 'hi' || lowerMessage.includes('hey')) {
-          return {
-            response: `Hello! I'm ${avatarName}, your AI dojo assistant. I can help you check student information, view statistics, manage check-ins, and more. What would you like to know?`
-          };
-        }
-        
-        // Default response
-        return {
-          response: `I'm ${avatarName}, your AI assistant. I can help you with:\n• Finding student information\n• Checking statistics (students, revenue, leads)\n• Viewing today's check-ins and visitors\n• Checking class schedules\n• Managing waivers\n\nWhat would you like to know?`
+        const brief = async () => {
+          const {schoolBrief} = await import("./schoolBrief");
+          const {getDashboardStats} = await import("./db");
+          return {response:schoolBrief(message,await getDashboardStats(organizationId)),ui_blocks:[]};
         };
+        if(!process.env.OPENAI_API_KEY && !process.env.BUILT_IN_FORGE_API_KEY) return brief();
+        const { enforceFeatureAccess }=await import("./creditMiddleware");
+        await enforceFeatureAccess(organizationId,"CHAT_MESSAGE");
+        const {checkSufficientBalance,CREDIT_COSTS,deductCredits}=await import("./creditConsumption");
+        const balance=await checkSufficientBalance(organizationId,CREDIT_COSTS.KAI_CHAT);
+        if(!balance.sufficient)throw new Error(balance.message||"Insufficient credits.");
+        const {chatWithKai}=await import("./services/openai");
+        const answer=await chatWithKai(message,conversationHistory,avatarName).catch(()=>null);
+        if(!answer)return brief();
+        const results=[];
+        if(answer.functionCalls?.length){
+          for(const call of answer.functionCalls.slice(0,5))results.push(await executeCRMFunction(call.name,call.arguments,ctx));
         }
+        const formatted=results.length?formatFunctionResults(results):null;
+        const response=formatted?.text||answer.response;
+        if(typeof response!=="string"||!response.trim())return brief();
+        // Saving a message is not a second billable event.
+        const usage=await deductCredits({organizationId,amount:CREDIT_COSTS.KAI_CHAT,taskType:"kai_chat",
+          description:"Kai chat",metadata:{messageLength:message.length,responseLength:response.length,hasFunctionCalls:results.length>0}});
+        if(!usage.success)throw new Error("Could not record credit usage. Check your credit history.");
+        return {response,action_result:results[0],ui_blocks:formatted?.ui_blocks??[]};
       }),
 
     // Export conversation history
-    exportConversations: protectedProcedure
+    exportConversations: orgScopedProcedure
       .input(z.object({
         conversationId: z.number().optional(), // If provided, export single conversation; otherwise export all
         format: z.enum(["json", "markdown", "csv"]).default("json"),
@@ -4078,7 +2978,7 @@ Return the data as a structured JSON object.`
             .from(kaiConversations)
             .where(and(
               eq(kaiConversations.id, input.conversationId),
-              eq(kaiConversations.userId, ctx.user.id),
+              eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
               isNull(kaiConversations.deletedAt)
             ))
             .limit(1);
@@ -4087,7 +2987,7 @@ Return the data as a structured JSON object.`
           conversations = await db.select()
             .from(kaiConversations)
             .where(and(
-              eq(kaiConversations.userId, ctx.user.id),
+              eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
               isNull(kaiConversations.deletedAt)
             ))
             .orderBy(desc(kaiConversations.lastMessageAt));
@@ -4102,7 +3002,7 @@ Return the data as a structured JSON object.`
         for (const conversation of conversations) {
           const messages = await db.select()
             .from(kaiMessages)
-            .where(eq(kaiMessages.conversationId, conversation.id))
+            .where(and(eq(kaiMessages.conversationId, conversation.id), isNull(kaiMessages.deletedAt)))
             .orderBy(kaiMessages.createdAt);
           
           exportData.push({
@@ -4145,12 +3045,16 @@ Return the data as a structured JSON object.`
             : `kai-conversations-${new Date().toISOString().split('T')[0]}.md`;
           mimeType = "text/markdown";
         } else {
-          // CSV format
+          // Neutralize spreadsheet formula prefixes in both user-controlled fields.
+          const csvText = (value: string) => {
+            const text = value.replace(/"/g, '""').replace(/[\r\n]/g, ' ');
+            return /^\s*[=+@-]/.test(text) ? "'" + text : text;
+          };
           content = "Conversation ID,Conversation Title,Message Role,Message Content,Created At\n";
           exportData.forEach(({ conversation, messages }) => {
             messages.forEach(msg => {
-              const escapedContent = msg.content.replace(/"/g, '""').replace(/\n/g, ' ');
-              content += `${conversation.id},"${conversation.title}",${msg.role},"${escapedContent}",${new Date(msg.createdAt).toISOString()}\n`;
+              const escapedContent = csvText(msg.content);
+              content += `${conversation.id},"${csvText(conversation.title)}",${msg.role},"${escapedContent}",${new Date(msg.createdAt).toISOString()}\n`;
             });
           });
           
@@ -4169,7 +3073,7 @@ Return the data as a structured JSON object.`
       }),
 
     // Delete all messages from a conversation
-    deleteAllMessages: protectedProcedure
+    deleteAllMessages: orgScopedProcedure
       .input(z.object({ conversationId: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -4184,7 +3088,7 @@ Return the data as a structured JSON object.`
           .from(kaiConversations)
           .where(and(
             eq(kaiConversations.id, input.conversationId),
-            eq(kaiConversations.userId, ctx.user.id),
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
             isNull(kaiConversations.deletedAt)
           ))
           .limit(1);
@@ -4194,8 +3098,8 @@ Return the data as a structured JSON object.`
         }
         
         // Soft-delete all messages in the conversation (set deletedAt timestamp)
-        const now = new Date();
-        const result = await db.update(kaiMessages)
+        const now = new Date().toISOString();
+        const [result] = await db.update(kaiMessages)
           .set({ deletedAt: now })
           .where(and(
             eq(kaiMessages.conversationId, input.conversationId),
@@ -4210,11 +3114,11 @@ Return the data as a structured JSON object.`
           })
           .where(eq(kaiConversations.id, input.conversationId));
         
-        return { success: true, conversationId: input.conversationId, deletedCount: result.rowsAffected };
+        return { success: true, conversationId: input.conversationId, deletedCount: result.affectedRows };
       }),
 
     // Bulk delete specific messages from a conversation
-    bulkDeleteMessages: protectedProcedure
+    bulkDeleteMessages: orgScopedProcedure
       .input(z.object({
         conversationId: z.number(),
         messageIds: z.array(z.number()).min(1).max(100)
@@ -4232,7 +3136,7 @@ Return the data as a structured JSON object.`
           .from(kaiConversations)
           .where(and(
             eq(kaiConversations.id, input.conversationId),
-            eq(kaiConversations.userId, ctx.user.id),
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId),
             isNull(kaiConversations.deletedAt)
           ))
           .limit(1);
@@ -4255,7 +3159,7 @@ Return the data as a structured JSON object.`
         }
         
         // Soft-delete the selected messages
-        const now = new Date();
+        const now = new Date().toISOString();
         await db.update(kaiMessages)
           .set({ deletedAt: now })
           .where(and(
@@ -4280,7 +3184,7 @@ Return the data as a structured JSON object.`
         await db.update(kaiConversations)
           .set({ 
             preview,
-            lastMessageAt: lastMessage ? new Date(lastMessage.createdAt) :new Date().toISOString()
+            lastMessageAt: lastMessage?.createdAt ?? new Date().toISOString()
           })
           .where(eq(kaiConversations.id, input.conversationId));
         
@@ -4292,7 +3196,7 @@ Return the data as a structured JSON object.`
       }),
 
     // Update conversation summary
-    updateSummary: protectedProcedure
+    updateSummary: orgScopedProcedure
       .input(z.object({
         conversationId: z.number(),
         summary: z.string().max(1200),
@@ -4308,19 +3212,19 @@ Return the data as a structured JSON object.`
         // Verify user owns this conversation
         await db.update(kaiConversations)
           .set({
-            summary: input.summary,
+            preview: input.summary,
             updatedAt:new Date().toISOString(),
           })
           .where(and(
             eq(kaiConversations.id, input.conversationId),
-            eq(kaiConversations.userId, ctx.user.id)
+            eq(kaiConversations.userId, ctx.user.id), eq(kaiConversations.organizationId, ctx.currentOrganizationId)
           ));
         
         return { success: true };
       }),
 
     // Generate summary using LLM
-    generateSummary: protectedProcedure
+    generateSummary: orgScopedProcedure
       .input(z.object({ conversationId: z.number() }))
       .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
@@ -4331,11 +3235,14 @@ Return the data as a structured JSON object.`
         const db = await getDb();
         if (!db) throw new Error("Database not available");
         
-        // Get all messages in conversation
+        const [owned]=await db.select({id:kaiConversations.id}).from(kaiConversations).where(and(
+          eq(kaiConversations.id,input.conversationId),eq(kaiConversations.userId,ctx.user.id),eq(kaiConversations.organizationId,ctx.currentOrganizationId)
+        )).limit(1);
+        if(!owned)throw new Error("Conversation unavailable.");
         const conversationMessages = await db
           .select()
           .from(kaiMessages)
-          .where(eq(kaiMessages.conversationId, input.conversationId))
+          .where(and(eq(kaiMessages.conversationId, input.conversationId), isNull(kaiMessages.deletedAt)))
           .orderBy(kaiMessages.createdAt);
         
         if (conversationMessages.length === 0) {
@@ -4368,13 +3275,13 @@ Return the data as a structured JSON object.`
           
           const summary =
             response.choices?.[0]?.message?.content || "Conversation summary";
-          const truncatedSummary = summary.substring(0, 1200);
+          const truncatedSummary = String(summary).substring(0, 1200);
           
           // Update conversation with summary
           await db
             .update(kaiConversations)
             .set({
-              summary: truncatedSummary,
+              preview: truncatedSummary,
               updatedAt:new Date().toISOString(),
             })
             .where(eq(kaiConversations.id, input.conversationId));
@@ -4387,799 +3294,21 @@ Return the data as a structured JSON object.`
       }),
 
   // Subscription and credits management
-  // Dojo Settings API
+  // School settings: private credentials never belong in a browser response.
   settings: router({
-    getSettings: publicProcedure
-      .query(async () => {
-        const { getDb } = await import("./db");
-        const { dojoSettings } = await import("../drizzle/schema");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Get settings (single row with id=1)
-        const result = await db.select().from(dojoSettings).limit(1);
-        
-        if (result.length === 0) {
-          // Return default empty settings if none exist
-          return {
-            schoolName: '',
-            contactEmail: '',
-            contactPhone: '',
-            website: '',
-            timezone: 'America/New_York',
-            instructorTitle: '',
-            instructorFirstName: '',
-            instructorLastName: '',
-            martialArtsStyle: '',
-            addressLine1: '',
-            addressLine2: '',
-            city: '',
-            state: '',
-            zipCode: '',
-            country: 'United States',
-            weatherApiKey: '',
-            enableWeatherAlerts: 1,
-            hasOutdoorClasses: 0,
-            heatIndexThreshold: 95,
-            airQualityThreshold: 150,
-            paymentProvider: '',
-            stripeApiKey: '',
-            stripePublishableKey: '',
-            stripeWebhookSecret: '',
-            squareAccessToken: '',
-            squareLocationId: '',
-            setupCompleted: 0,
-          };
-        }
-        
-        return result[0];
-      }),
-    
-    // Alias for getSettings (used by auth system)
-    getDojoSettings: publicProcedure
-      .query(async () => {
-        const { getDb } = await import("./db");
-        const { dojoSettings } = await import("../drizzle/schema");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        try {
-          // Only query the setupCompleted column to avoid schema mismatch errors
-          // This is the only field needed for auth flow
-          const result = await db.select({
-            id: dojoSettings.id,
-            setupCompleted: dojoSettings.setupCompleted,
-          }).from(dojoSettings).limit(1);
-          
-          if (result.length === 0) {
-            return { setupCompleted: 0 };
-          }
-          
-          return result[0];
-        } catch (error) {
-          console.error('Error fetching dojo settings:', error);
-          // If there's a database error, assume setup is completed to avoid
-          // blocking returning users with a setup wizard
-          return { setupCompleted: 1 };
-        }
-      }),
-    
-    updateSettings: publicProcedure
-      .input(z.object({
-        schoolName: z.string().optional(),
-        contactEmail: z.string().optional(),
-        contactPhone: z.string().optional(),
-        website: z.string().optional(),
-        timezone: z.string().optional(),
-        instructorTitle: z.string().optional(),
-        instructorFirstName: z.string().optional(),
-        instructorLastName: z.string().optional(),
-        martialArtsStyle: z.string().optional(),
-        addressLine1: z.string().optional(),
-        addressLine2: z.string().optional(),
-        city: z.string().optional(),
-        state: z.string().optional(),
-        zipCode: z.string().optional(),
-        country: z.string().optional(),
-        weatherApiKey: z.string().optional(),
-        enableWeatherAlerts: z.number().optional(),
-        hasOutdoorClasses: z.number().optional(),
-        heatIndexThreshold: z.number().optional(),
-        airQualityThreshold: z.number().optional(),
-        paymentProvider: z.string().optional(),
-        stripeApiKey: z.string().optional(),
-        stripePublishableKey: z.string().optional(),
-        stripeWebhookSecret: z.string().optional(),
-        squareAccessToken: z.string().optional(),
-        squareLocationId: z.string().optional(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { dojoSettings } = await import("../drizzle/schema");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Check if settings exist
-        const existing = await db.select().from(dojoSettings).limit(1);
-        
-        if (existing.length === 0) {
-          // Create new settings row
-          await db.insert(dojoSettings).values({
-            ...input,
-            setupCompleted: 0,
-          });
-        } else {
-          // Update existing settings
-          await db.update(dojoSettings)
-            .set({
-              ...input,
-              updatedAt:new Date().toISOString(),
-            });
-        }
-        
-        return {
-          success: true,
-          message: 'Settings updated successfully'
-        };
-      }),
-    
-    completeSetup: publicProcedure
-      .mutation(async () => {
-        const { getDb } = await import("./db");
-        const { dojoSettings } = await import("../drizzle/schema");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Mark setup as completed
-        await db.update(dojoSettings)
-          .set({
-            setupCompleted: 1,
-            updatedAt:new Date().toISOString(),
-          });
-        
-        return {
-          success: true,
-          message: 'Setup completed successfully'
-        };
-      }),
-    
-    getSetupStatus: publicProcedure
-      .query(async () => {
-        const { getDb } = await import("./db");
-        const { dojoSettings } = await import("../drizzle/schema");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const result = await db.select().from(dojoSettings).limit(1);
-        
-        if (result.length === 0) {
-          return { completed: false };
-        }
-        
-        return { completed: result[0].setupCompleted === 1 };
-      }),
-  }),
-
-  // Student Portal Router
-  studentPortal: router({
-    // Self-registration for new students
-    register: publicProcedure
-      .input(z.object({
-        firstName: z.string().min(1, "First name is required"),
-        lastName: z.string().min(1, "Last name is required"),
-        email: z.string().email("Valid email is required"),
-        phone: z.string().min(1, "Phone number is required"),
-        dateOfBirth: z.string().optional(),
-        address: z.string().optional(),
-        city: z.string().optional(),
-        state: z.string().optional(),
-        zipCode: z.string().optional(),
-        programs: z.array(z.string()).optional(),
-        experienceLevel: z.string().optional(),
-        howDidYouHear: z.string().optional(),
-      }))
-      .mutation(async ({ input }) => {
-        const { createStudent, getStudentByEmail } = await import("./db");
-        
-        // Check if email already exists
-        const existing = await getStudentByEmail(input.email);
-        if (existing?.student) {
-          throw new Error("An account with this email already exists. Please login instead.");
-        }
-        
-        // Create the new student
-        const newStudent = await createStudent({
-          firstName: input.firstName,
-          lastName: input.lastName,
-          email: input.email,
-          phone: input.phone,
-          dateOfBirth: input.dateOfBirth || null,
-          address: input.address || null,
-          city: input.city || null,
-          state: input.state || null,
-          zipCode: input.zipCode || null,
-          status: "trial",
-          notes: `Self-registered. Programs: ${input.programs?.join(", ") || "None selected"}. Experience: ${input.experienceLevel || "Not specified"}. Source: ${input.howDidYouHear || "Not specified"}`,
-        });
-        
-        return {
-          success: true,
-          student: newStudent,
-          message: "Registration successful! We will contact you shortly to schedule your first class.",
-        };
-      }),
-
-    // Request password reset
-    requestPasswordReset: publicProcedure
-      .input(z.object({
-        email: z.string().email(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getStudentByEmail, createPasswordResetToken, getStudentById } = await import("./db");
-        
-        // Find student by email
-        const studentData = await getStudentByEmail(input.email);
-        if (!studentData || !studentData.student) {
-          // Don't reveal if email exists for security
-          return { success: true, message: "If an account exists with this email, you will receive a password reset link." };
-        }
-        
-        // Create reset token
-        const tokenData = await createPasswordResetToken(studentData.student.id);
-        if (!tokenData) {
-          return { success: false, error: "Failed to create reset token" };
-        }
-        
-        // In production, send email here. For demo, return the token.
-        // The token would be sent via email with a link like:
-        // /student-reset-password?token=xxx
-        console.log(`Password reset token for ${input.email}: ${tokenData.token}`);
-        
-        return {
-          success: true,
-          message: "If an account exists with this email, you will receive a password reset link.",
-          // For demo purposes only - remove in production
-          _demoToken: tokenData.token,
-          _demoExpiresAt: tokenData.expiresAt,
-        };
-      }),
-
-    // Validate reset token
-    validateResetToken: publicProcedure
-      .input(z.object({
-        token: z.string(),
-      }))
-      .query(async ({ input }) => {
-        const { validateResetToken, getStudentById } = await import("./db");
-        
-        const validation = await validateResetToken(input.token);
-        if (!validation.valid || !validation.studentId) {
-          return { valid: false, error: validation.error };
-        }
-        
-        // Get student info for display
-        const student = await getStudentById(validation.studentId);
-        
-        return {
-          valid: true,
-          studentEmail: student?.email,
-          studentName: student?.firstName,
-        };
-      }),
-
-    // Reset password with token
-    resetPassword: publicProcedure
-      .input(z.object({
-        token: z.string(),
-        newPassword: z.string().min(8, "Password must be at least 8 characters"),
-      }))
-      .mutation(async ({ input }) => {
-        const { resetStudentPassword } = await import("./db");
-        return await resetStudentPassword(input.token, input.newPassword);
-      }),
-
-    // Login endpoint
-    login: publicProcedure
-      .input(z.object({
-        email: z.string().email(),
-        password: z.string().min(1),
-      }))
-      .mutation(async ({ input }) => {
-        const { verifyStudentLogin } = await import("./db");
-        return await verifyStudentLogin(input.email, input.password);
-      }),
-
-    // Get student dashboard data
-    getDashboardData: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { getStudentPortalData } = await import("./db");
-        const data = await getStudentPortalData(input.studentId);
-        if (!data) {
-          throw new Error('Student not found');
-        }
-        return data;
-      }),
-
-    // Get student by email (for login lookup)
-    getByEmail: publicProcedure
-      .input(z.object({
-        email: z.string().email(),
-      }))
-      .query(async ({ input }) => {
-        const { getStudentByEmail } = await import("./db");
-        return await getStudentByEmail(input.email);
-      }),
-
-    // Get attendance history
-    getAttendanceHistory: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-        limit: z.number().optional().default(30),
-      }))
-      .query(async ({ input }) => {
-        const { getStudentAttendanceHistory } = await import("./db");
-        return await getStudentAttendanceHistory(input.studentId, input.limit);
-      }),
-
-    // Get upcoming classes for a student
-    getUpcomingClasses: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { classEnrollments, classes } = await import("../drizzle/schema");
-        const { eq, and } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const enrollments = await db.select({
-          enrollment: classEnrollments,
-          class: classes
-        })
-          .from(classEnrollments)
-          .leftJoin(classes, eq(classEnrollments.classId, classes.id))
-          .where(and(
-            eq(classEnrollments.studentId, input.studentId),
-            eq(classEnrollments.status, 'active')
-          ));
-        
-        return enrollments.map(e => ({
-          id: e.class?.id,
-          name: e.class?.name,
-          time: e.class?.time,
-          dayOfWeek: e.class?.dayOfWeek,
-          instructor: e.class?.instructor,
-          enrollmentId: e.enrollment.id
-        })).filter(c => c.id);
-      }),
-
-    // Enroll student in a class
-    enrollInClass: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-        classId: z.number(),
-        smsRemindersEnabled: z.boolean().optional().default(true),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { classEnrollments, classes, students } = await import("../drizzle/schema");
-        const { eq, and } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Check if already enrolled
-        const existing = await db.select()
-          .from(classEnrollments)
-          .where(and(
-            eq(classEnrollments.studentId, input.studentId),
-            eq(classEnrollments.classId, input.classId),
-            eq(classEnrollments.status, 'active')
-          ))
-          .limit(1);
-        
-        if (existing.length > 0) {
-          return { success: false, message: 'Student is already enrolled in this class' };
-        }
-        
-        // Create enrollment
-        await db.insert(classEnrollments).values({
-          studentId: input.studentId,
-          classId: input.classId,
-          smsRemindersEnabled: input.smsRemindersEnabled ? 1 : 0,
-          status: 'active',
-        });
-        
-        return { success: true, message: 'Student enrolled successfully' };
-      }),
-
-    // Unenroll student from a class
-    unenrollFromClass: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-        classId: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { classEnrollments } = await import("../drizzle/schema");
-        const { eq, and } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Update enrollment status to cancelled
-        await db.update(classEnrollments)
-          .set({ status: 'cancelled' })
-          .where(and(
-            eq(classEnrollments.studentId, input.studentId),
-            eq(classEnrollments.classId, input.classId)
-          ));
-        
-        return { success: true, message: 'Student unenrolled successfully' };
-      }),
-
-    // Record check-in and update belt progress
-    checkIn: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb, updateBeltProgressAfterCheckIn } = await import("./db");
-        const { students, kioskCheckIns } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Get student info
-        const student = await db.select().from(students).where(eq(students.id, input.studentId)).limit(1);
-        
-        if (student.length === 0) {
-          return { success: false, message: 'Student not found' };
-        }
-        
-        // Record check-in
-        const fullName = `${student[0].firstName} ${student[0].lastName}`;
-        await db.insert(kioskCheckIns).values({
-          studentId: input.studentId,
-          studentName: fullName,
-          timestamp:new Date().toISOString(),
-        });
-        
-        // Update belt progress
-        await updateBeltProgressAfterCheckIn(input.studentId);
-        
-        return {
-          success: true,
-          message: `Checked in ${fullName}`,
-          student: student[0]
-        };
-      }),
-
-    // Create student account
-    createAccount: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-        email: z.string().email(),
-        password: z.string().min(6),
-      }))
-      .mutation(async ({ input }) => {
-        const { createStudentAccount } = await import("./db");
-        const bcrypt = await import("bcryptjs");
-        
-        const passwordHash = await bcrypt.hash(input.password, 10);
-        return await createStudentAccount(input.studentId, input.email, passwordHash);
-      }),
-
-    // ============================================
-    // Belt Test Procedures
-    // ============================================
-
-    // Get upcoming belt tests for student's next belt level
-    getUpcomingBeltTests: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { getDb, getUpcomingBeltTests } = await import("./db");
-        const { beltProgress } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) return { tests: [], nextBelt: null };
-        
-        // Get student's next belt
-        const progress = await db.select().from(beltProgress).where(eq(beltProgress.studentId, input.studentId)).limit(1);
-        if (progress.length === 0) {
-          return { tests: [], nextBelt: null };
-        }
-        
-        const nextBelt = progress[0].nextBelt;
-        const tests = await getUpcomingBeltTests(nextBelt);
-        
-        return { tests, nextBelt, currentProgress: progress[0] };
-      }),
-
-    // Check eligibility for a specific belt test
-    checkBeltTestEligibility: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-        testId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { checkBeltTestEligibility } = await import("./db");
-        return await checkBeltTestEligibility(input.studentId, input.testId);
-      }),
-
-    // Register for a belt test
-    registerForBeltTest: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-        testId: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { registerForBeltTest } = await import("./db");
-        return await registerForBeltTest(input.studentId, input.testId);
-      }),
-
-    // Cancel belt test registration
-    cancelBeltTestRegistration: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-        testId: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { cancelBeltTestRegistration } = await import("./db");
-        return await cancelBeltTestRegistration(input.studentId, input.testId);
-      }),
-
-    // Get student's belt test registrations
-    getMyBeltTestRegistrations: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { getStudentBeltTestRegistrations } = await import("./db");
-        return await getStudentBeltTestRegistrations(input.studentId);
-      }),
-
-    // Create Stripe checkout session for belt test payment
-    createBeltTestPayment: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-        testId: z.number(),
-        successUrl: z.string(),
-        cancelUrl: z.string(),
-      }))
-      .mutation(async ({ input }) => {
-        const { checkBeltTestEligibility, getDb } = await import("./db");
-        const { createBeltTestCheckoutSession } = await import("./stripe");
-        const { students, beltTests, beltProgress, beltTestRegistrations } = await import("../drizzle/schema");
-        const { eq, and } = await import("drizzle-orm");
-        
-        // Check eligibility first
-        const eligibility = await checkBeltTestEligibility(input.studentId, input.testId);
-        if (!eligibility.eligible) {
-          return { success: false, error: eligibility.reason };
-        }
-        
-        const db = await getDb();
-        if (!db) return { success: false, error: 'Database not available' };
-        
-        // Get student info
-        const studentResult = await db.select().from(students).where(eq(students.id, input.studentId)).limit(1);
-        if (studentResult.length === 0) {
-          return { success: false, error: 'Student not found' };
-        }
-        const student = studentResult[0];
-        
-        // Get test info
-        const testResult = await db.select().from(beltTests).where(eq(beltTests.id, input.testId)).limit(1);
-        if (testResult.length === 0) {
-          return { success: false, error: 'Belt test not found' };
-        }
-        const test = testResult[0];
-        
-        // Get belt progress
-        const progressResult = await db.select().from(beltProgress).where(eq(beltProgress.studentId, input.studentId)).limit(1);
-        const progress = progressResult[0];
-        
-        // Check if test is free
-        if (!test.fee || test.fee === 0) {
-          // Free registration - register directly
-          await db.insert(beltTestRegistrations).values({
-            testId: input.testId,
-            studentId: input.studentId,
-            studentName: `${student.firstName} ${student.lastName}`,
-            currentBelt: progress?.currentBelt || 'White',
-            attendanceAtRegistration: progress?.qualifiedAttendance || 0,
-            classesAtRegistration: progress?.qualifiedClasses || 0,
-            status: 'registered',
-            paymentStatus: 'waived',
-            amountPaid: 0,
-          });
-          
-          // Update test registration count
-          await db.update(beltTests)
-            .set({ 
-              currentRegistrations: test.currentRegistrations + 1,
-              updatedAt:new Date().toISOString()
-            })
-            .where(eq(beltTests.id, input.testId));
-          
-          return { success: true, free: true };
-        }
-        
-        // Create Stripe checkout session
-        try {
-          const session = await createBeltTestCheckoutSession({
-            testId: input.testId,
-            testName: test.name,
-            studentId: input.studentId,
-            studentName: `${student.firstName} ${student.lastName}`,
-            studentEmail: student.email || '',
-            amount: test.fee,
-            successUrl: input.successUrl,
-            cancelUrl: input.cancelUrl,
-          });
-          
-          // Create pending registration
-          await db.insert(beltTestRegistrations).values({
-            testId: input.testId,
-            studentId: input.studentId,
-            studentName: `${student.firstName} ${student.lastName}`,
-            currentBelt: progress?.currentBelt || 'White',
-            attendanceAtRegistration: progress?.qualifiedAttendance || 0,
-            classesAtRegistration: progress?.qualifiedClasses || 0,
-            status: 'registered',
-            paymentStatus: 'pending',
-            stripeSessionId: session.id,
-            amountPaid: test.fee,
-          });
-          
-          // Update test registration count
-          await db.update(beltTests)
-            .set({ 
-              currentRegistrations: test.currentRegistrations + 1,
-              updatedAt:new Date().toISOString()
-            })
-            .where(eq(beltTests.id, input.testId));
-          
-          return { 
-            success: true, 
-            checkoutUrl: session.url,
-            sessionId: session.id
-          };
-        } catch (error: any) {
-          console.error('Stripe checkout error:', error);
-          return { success: false, error: error.message || 'Payment processing failed' };
-        }
-      }),
-
-    // Verify payment completion
-    verifyBeltTestPayment: publicProcedure
-      .input(z.object({
-        sessionId: z.string(),
-      }))
-      .query(async ({ input }) => {
-        const { getCheckoutSession } = await import("./stripe");
-        const { getDb } = await import("./db");
-        const { beltTestRegistrations } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        try {
-          const session = await getCheckoutSession(input.sessionId);
-          
-          if (session.payment_status === 'paid') {
-            // Update registration payment status
-            const db = await getDb();
-            if (db) {
-              await db.update(beltTestRegistrations)
-                .set({ 
-                  paymentStatus: 'paid',
-                  stripePaymentIntentId: session.payment_intent as string,
-                  updatedAt:new Date().toISOString()
-                })
-                .where(eq(beltTestRegistrations.stripeSessionId, input.sessionId));
-            }
-            
-            return { success: true, paid: true };
-          }
-          
-          return { success: true, paid: false, status: session.payment_status };
-        } catch (error: any) {
-          console.error('Payment verification error:', error);
-          return { success: false, error: error.message };
-        }
-      }),
-
-    // ============================================
-    // Messaging Procedures
-    // ============================================
-
-    // Get all messages for a student
-    getMessages: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { getStudentMessages } = await import("./db");
-        return await getStudentMessages(input.studentId);
-      }),
-
-    // Get a single message with thread
-    getMessage: publicProcedure
-      .input(z.object({
-        messageId: z.number(),
-        studentId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { getStudentMessageById, getMessageThread, markMessageAsRead } = await import("./db");
-        
-        // Mark as read
-        await markMessageAsRead(input.messageId, input.studentId);
-        
-        // Get message and thread
-        const message = await getStudentMessageById(input.messageId, input.studentId);
-        const thread = await getMessageThread(input.messageId, input.studentId);
-        
-        return { message, thread };
-      }),
-
-    // Send a message (from student)
-    sendMessage: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-        subject: z.string().optional(),
-        content: z.string().min(1),
-        parentMessageId: z.number().optional(),
-      }))
-      .mutation(async ({ input }) => {
-        const { sendStudentMessage } = await import("./db");
-        return await sendStudentMessage(input);
-      }),
-
-    // Get unread message count
-    getUnreadCount: publicProcedure
-      .input(z.object({
-        studentId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { getUnreadMessageCount } = await import("./db");
-        return await getUnreadMessageCount(input.studentId);
-      }),
-
-    // Mark message as read
-    markAsRead: publicProcedure
-      .input(z.object({
-        messageId: z.number(),
-        studentId: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { markMessageAsRead } = await import("./db");
-        return await markMessageAsRead(input.messageId, input.studentId);
-      }),
-
-    // Delete a message (only student's own messages)
-    deleteMessage: publicProcedure
-      .input(z.object({
-        messageId: z.number(),
-        studentId: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { deleteStudentMessage } = await import("./db");
-        return await deleteStudentMessage(input.messageId, input.studentId);
-      }),
+    getSettings: orgScopedProcedure.input(z.object({}).optional()).query(async({ctx})=>{
+      const {organizations,schoolProfiles}=await import("../drizzle/schema");
+      if(!ctx.db)throw new Error("School records unavailable");
+      const [school]=await ctx.db.select({
+        id:organizations.id,businessName:organizations.name,timezone:organizations.timezone,
+        logoDarkUrl:schoolProfiles.logoDarkUrl,logoLightUrl:schoolProfiles.logoLightUrl,
+        primaryColor:organizations.brandColor,
+      }).from(organizations).leftJoin(schoolProfiles,eq(schoolProfiles.organizationId,organizations.id)).where(eq(organizations.id,ctx.currentOrganizationId)).limit(1);
+      if(!school)throw new Error("Select a school.");
+      return {...school,setupCompleted:1};
+    }),
+    getDojoSettings: protectedProcedure.query(({ctx})=>({setupCompleted:ctx.currentOrganizationId?1:0})),
+    getSetupStatus: protectedProcedure.query(({ctx})=>({completed:!!ctx.currentOrganizationId})),
   }),
 
   // Schedule extractor router for parsing uploaded class schedules
@@ -5589,7 +3718,7 @@ Return the data as a structured JSON object.`
               
               // Sort days in week order
               const dayOrder = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-              daysArray.sort((a, b) => dayOrder.indexOf(a) - dayOrder.indexOf(b));
+              daysArray.sort((a: string, b: string) => dayOrder.indexOf(a) - dayOrder.indexOf(b));
               
               existingClass.dayOfWeek = daysArray;
             } else {
@@ -5643,7 +3772,7 @@ Return the data as a structured JSON object.`
           if (db) {
             try {
               // Get organization ID from context
-              const organizationId = ctx.user?.organizationId;
+              const organizationId = ctx.currentOrganizationId;
               if (!organizationId) {
                 console.warn('[Schedule Extract] No organization ID in context');
                 return {
@@ -5671,7 +3800,7 @@ Return the data as a structured JSON object.`
                   const extractedDays = dayOfWeekStr?.split(',') || [];
                   
                   // Check if any day overlaps
-                  const hasOverlappingDay = extractedDays.some(day => 
+                  const hasOverlappingDay = extractedDays.some((day: string) =>
                     existingDays.includes(day.trim())
                   );
                   
@@ -5701,31 +3830,12 @@ Return the data as a structured JSON object.`
           // Create a Kai conversation for approval workflow
           const { kaiConversations, kaiMessages } = await import('../drizzle/schema');
           
-          // Get organization ID from context - try multiple sources
-          const organizationId = ctx.currentOrganizationId || ctx.organizationId || ctx.user?.organizationId;
-          console.log('[Schedule Extract] Organization context:', { 
-            organizationId, 
-            currentOrgId: ctx.currentOrganizationId,
-            ctxOrgId: ctx.organizationId, 
-            userOrgId: ctx.user?.organizationId 
-          });
-          if (!organizationId) {
-            console.warn('[Schedule Extract] No organization ID, returning classes directly');
-            return {
-              success: true,
-              classes,
-              confidence,
-              warnings,
-              rawHeaders,
-              detectedMapping,
-              rowErrors: rowErrors.slice(0, 10),
-            };
-          }
-          
+          const organizationId = ctx.currentOrganizationId;
+          if (!db) throw new Error("School database unavailable.");
           try {
             // Create conversation for schedule approval
             const conversationTitle = `Schedule Import: ${input.fileName}`;
-            const conversationResult = await db.insert(kaiConversations).values({
+            const [conversationResult] = await db.insert(kaiConversations).values({
               organizationId,
               userId: ctx.user.id,
               title: conversationTitle,
@@ -5895,8 +4005,8 @@ Return the data as a structured JSON object.`
               console.log('[CreateClasses] Creating:', cls.name, dayOfWeekStr, timeDisplay);
               
               // Only use fields that exist in the schema
-              const result = await db.insert(classes).values({
-                name: cls.name,
+              const [result] = await db.insert(classes).values({
+                name: cls.name,startTime:cls.startTime,endTime:cls.endTime,level:cls.level??null,room:cls.location??null,
                 dayOfWeek: dayOfWeekStr,
                 time: timeDisplay,
                 instructor: cls.instructor || null,
@@ -5941,8 +4051,9 @@ Return the data as a structured JSON object.`
 
   // Programs management router
   programs: router({
+    access: schoolReader.query(({ ctx }) => ctx.access.canManage),
     // Get all programs
-    list: publicProcedure.query(async ({ ctx }) => {
+    list: schoolReader.input(z.object({ includeArchived: z.boolean().optional() }).optional()).query(async ({ ctx, input }) => {
       const { getDb } = await import("./db");
       const { programs } = await import("../drizzle/schema");
       const { desc, eq } = await import("drizzle-orm");
@@ -5960,15 +4071,15 @@ Return the data as a structured JSON object.`
       }
       
       const result = await db.select().from(programs)
-        .where(eq(programs.organizationId, organizationId))
+        .where(and(eq(programs.organizationId, organizationId), input?.includeArchived ? undefined : eq(programs.isActive, 1)))
         .orderBy(desc(programs.createdAt));
       return result;
     }),
 
     // Get a single program by ID
-    getById: publicProcedure
+    getById: schoolReader
       .input(z.object({ id: z.number() }))
-      .query(async ({ input }) => {
+      .query(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { programs } = await import("../drizzle/schema");
         const { eq } = await import("drizzle-orm");
@@ -5976,20 +4087,20 @@ Return the data as a structured JSON object.`
         const db = await getDb();
         if (!db) throw new Error('Database not available');
         
-        const result = await db.select().from(programs).where(eq(programs.id, input.id));
+        const result = await db.select().from(programs).where(and(eq(programs.id, input.id),eq(programs.organizationId,ctx.currentOrganizationId)));
         return result[0] || null;
       }),
 
     // Create a new program
-    create: publicProcedure
+    create: schoolManager
       .input(z.object({
-        name: z.string().min(1),
+        name: z.string().trim().min(1).max(255),
         type: z.enum(["membership", "class_pack", "drop_in", "private"]),
-        ageRange: z.string().optional(),
+        ageRange: z.string().max(100).optional(),
         billing: z.enum(["monthly", "weekly", "per_session", "one_time"]).optional(),
-        price: z.number().optional(),
-        contractLength: z.string().optional(),
-        maxSize: z.number().optional(),
+        price: z.number().int().min(0).max(2147483647).nullable().optional(),
+        contractLength: z.string().max(50).optional(),
+        maxSize: z.number().int().min(1).max(100000).optional(),
         isCoreProgram: z.boolean().optional(),
         showOnKiosk: z.boolean().optional(),
         allowAutopilot: z.boolean().optional(),
@@ -6008,7 +4119,7 @@ Return the data as a structured JSON object.`
           throw new Error('Organization ID required for program creation');
         }
         
-        const result = await db.insert(programs).values({
+        const [result] = await db.insert(programs).values({
           organizationId,
           name: input.name,
           type: input.type,
@@ -6028,23 +4139,23 @@ Return the data as a structured JSON object.`
       }),
 
     // Update an existing program
-    update: publicProcedure
+    update: schoolManager
       .input(z.object({
         id: z.number(),
-        name: z.string().optional(),
+        name: z.string().trim().min(1).max(255).optional(),
         type: z.enum(["membership", "class_pack", "drop_in", "private"]).optional(),
-        ageRange: z.string().optional(),
+        ageRange: z.string().max(100).optional(),
         billing: z.enum(["monthly", "weekly", "per_session", "one_time"]).optional(),
-        price: z.number().optional(),
-        contractLength: z.string().optional(),
-        maxSize: z.number().optional(),
+        price: z.number().int().min(0).max(2147483647).nullable().optional(),
+        contractLength: z.string().max(50).optional(),
+        maxSize: z.number().int().min(1).max(100000).optional(),
         isCoreProgram: z.boolean().optional(),
         showOnKiosk: z.boolean().optional(),
         allowAutopilot: z.boolean().optional(),
         description: z.string().optional(),
         isActive: z.boolean().optional(),
       }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { programs } = await import("../drizzle/schema");
         const { eq } = await import("drizzle-orm");
@@ -6061,17 +4172,18 @@ Return the data as a structured JSON object.`
         if (typeof updates.allowAutopilot === 'boolean') dbUpdates.allowAutopilot = updates.allowAutopilot ? 1 : 0;
         if (typeof updates.isActive === 'boolean') dbUpdates.isActive = updates.isActive ? 1 : 0;
         
-        await db.update(programs)
-          .set(dbUpdates)
-          .where(eq(programs.id, id));
+        const target=and(eq(programs.id,id),eq(programs.organizationId,ctx.currentOrganizationId));
+        const [owned]=await db.select({id:programs.id}).from(programs).where(target).limit(1);
+        if(!owned)throw new TRPCError({code:"NOT_FOUND",message:"Program not found."});
+        await db.update(programs).set(dbUpdates).where(target);
         
         return { success: true };
       }),
 
     // Delete a program
-    delete: publicProcedure
+    delete: schoolManager
       .input(z.object({ id: z.number() }))
-      .mutation(async ({ input }) => {
+      .mutation(async ({ input, ctx }) => {
         const { getDb } = await import("./db");
         const { programs } = await import("../drizzle/schema");
         const { eq } = await import("drizzle-orm");
@@ -6079,492 +4191,15 @@ Return the data as a structured JSON object.`
         const db = await getDb();
         if (!db) throw new Error('Database not available');
         
-        await db.delete(programs).where(eq(programs.id, input.id));
+        const [changed]=await db.update(programs).set({isActive:0}).where(and(eq(programs.id,input.id),eq(programs.organizationId,ctx.currentOrganizationId)));
+        if(!changed.affectedRows)throw new TRPCError({code:"NOT_FOUND",message:"Program not found."});
         
         return { success: true };
       }),
   }),
   
-  // Smart Enrollment (Typeform-style + Kai-ready architecture)
-  enrollment: router({    
-    // Create new enrollment (draft)
-    create: publicProcedure
-      .input(z.object({
-        source: z.enum(['kai', 'form', 'staff']).default('form'),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { enrollments } = await import("../drizzle/schema");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const result = await db.insert(enrollments).values({
-          source: input.source,
-          status: 'draft',
-          firstName: '',
-          lastName: '',
-        });
-        
-        // MySQL returns insertId in different formats depending on driver
-        const enrollmentId = Number(result[0]?.insertId || result.insertId);
-        
-        // Fetch the created enrollment
-        const { eq } = await import("drizzle-orm");
-        const [enrollment] = await db.select().from(enrollments)
-          .where(eq(enrollments.id, enrollmentId))
-          .limit(1);
-        
-        return { success: true, enrollmentId: enrollment.id, enrollment };
-      }),
-    
-    // Update enrollment step-by-step (Kai-ready: external control)
-    updateStep: publicProcedure
-      .input(z.object({
-        enrollmentId: z.number(),
-        stepId: z.string(), // e.g., 'student_info', 'contact_info', 'parent_info'
-        data: z.any(), // Step-specific data
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { enrollments } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Map stepId to database fields
-        const updateData: any = {};
-        
-        switch (input.stepId) {
-          case 'student_info':
-            if (input.data.firstName) updateData.firstName = input.data.firstName;
-            if (input.data.lastName) updateData.lastName = input.data.lastName;
-            if (input.data.dateOfBirth) updateData.dateOfBirth = new Date(input.data.dateOfBirth);
-            if (input.data.age) updateData.age = input.data.age;
-            break;
-          
-          case 'contact_info':
-            if (input.data.phone) updateData.phone = input.data.phone;
-            if (input.data.email) updateData.email = input.data.email;
-            if (input.data.streetAddress) updateData.streetAddress = input.data.streetAddress;
-            if (input.data.city) updateData.city = input.data.city;
-            if (input.data.state) updateData.state = input.data.state;
-            if (input.data.zipCode) updateData.zipCode = input.data.zipCode;
-            break;
-          
-          case 'parent_info':
-            if (input.data.guardianName) updateData.guardianName = input.data.guardianName;
-            if (input.data.guardianRelationship) updateData.guardianRelationship = input.data.guardianRelationship;
-            if (input.data.guardianPhone) updateData.guardianPhone = input.data.guardianPhone;
-            if (input.data.guardianEmail) updateData.guardianEmail = input.data.guardianEmail;
-            break;
-          
-          case 'program_interest':
-            if (input.data.programInterest) updateData.programInterest = input.data.programInterest;
-            if (input.data.experienceLevel) updateData.experienceLevel = input.data.experienceLevel;
-            if (input.data.classType) updateData.classType = input.data.classType;
-            break;
-          
-          case 'goals_motivation':
-            if (input.data.goals) updateData.goals = input.data.goals;
-            if (input.data.motivation) updateData.motivation = input.data.motivation;
-            break;
-          
-          case 'medical_info':
-            if (input.data.allergies) updateData.allergies = input.data.allergies;
-            if (input.data.medicalConditions) updateData.medicalConditions = input.data.medicalConditions;
-            if (input.data.emergencyContactName) updateData.emergencyContactName = input.data.emergencyContactName;
-            if (input.data.emergencyContactPhone) updateData.emergencyContactPhone = input.data.emergencyContactPhone;
-            break;
-          
-          case 'pricing':
-            if (input.data.selectedMembershipPlan) updateData.selectedMembershipPlan = input.data.selectedMembershipPlan;
-            if (input.data.pricingNotes) updateData.pricingNotes = input.data.pricingNotes;
-            break;
-          
-          case 'waiver':
-            if (input.data.waiverSigned !== undefined) updateData.waiverSigned = input.data.waiverSigned;
-            if (input.data.waiverSignature) updateData.waiverSignature = input.data.waiverSignature;
-            if (input.data.waiverSignedAt) updateData.waiverSignedAt = new Date(input.data.waiverSignedAt);
-            if (input.data.consentGiven !== undefined) updateData.consentGiven = input.data.consentGiven;
-            break;
-        }
-        
-        updateData.updatedAt = new Date();
-        
-        await db.update(enrollments)
-          .set(updateData)
-          .where(eq(enrollments.id, input.enrollmentId));
-        
-        return { success: true };
-      }),
-    
-    // Get enrollment by ID (for resume capability)
-    get: publicProcedure
-      .input(z.object({
-        enrollmentId: z.number(),
-      }))
-      .query(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { enrollments } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        const enrollment = await db.select().from(enrollments).where(eq(enrollments.id, input.enrollmentId)).limit(1);
-        
-        if (enrollment.length === 0) {
-          throw new Error('Enrollment not found');
-        }
-        
-        return { enrollment: enrollment[0] };
-      }),
-    
-    // Submit enrollment (finalize)
-    submit: publicProcedure
-      .input(z.object({
-        enrollmentId: z.number(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { enrollments, leads, students } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Get enrollment
-        const enrollment = await db.select().from(enrollments).where(eq(enrollments.id, input.enrollmentId)).limit(1);
-        
-        if (enrollment.length === 0) {
-          throw new Error('Enrollment not found');
-        }
-        
-        const enroll = enrollment[0];
-        
-        // Validate required fields
-        if (!enroll.firstName || !enroll.lastName) {
-          throw new Error('Student name is required');
-        }
-        
-        if (!enroll.waiverSigned) {
-          throw new Error('Waiver must be signed');
-        }
-        
-        // Create lead record
-        const [lead] = await db.insert(leads).values({
-          firstName: enroll.firstName,
-          lastName: enroll.lastName,
-          email: enroll.email || '',
-          phone: enroll.phone || '',
-          status: 'New Lead',
-          source: enroll.source === 'kai' ? 'Kai Enrollment' : 'Kiosk Enrollment',
-          notes: `Program Interest: ${enroll.programInterest || 'Not specified'}\nExperience: ${enroll.experienceLevel || 'Not specified'}\nGoals: ${enroll.goals || 'Not specified'}`,
-          createdAt:new Date().toISOString(),
-        }).returning();
-        
-        // Update enrollment status
-        await db.update(enrollments)
-          .set({ 
-            status: 'submitted',
-            submittedAt:new Date().toISOString(),
-          })
-          .where(eq(enrollments.id, input.enrollmentId));
-        
-        return { 
-          success: true, 
-          leadId: lead.id,
-          message: 'Enrollment submitted successfully! Our staff will contact you soon.'
-        };
-      }),
-    
-    // Kai-guided conversation
-    kaiConverse: publicProcedure
-      .input(z.object({
-        enrollmentId: z.number(),
-        userMessage: z.string(),
-      }))
-      .mutation(async ({ input }) => {
-        const { getDb } = await import("./db");
-        const { enrollments } = await import("../drizzle/schema");
-        const { eq } = await import("drizzle-orm");
-        const { invokeLLM } = await import("./_core/llm");
-        
-        const db = await getDb();
-        if (!db) throw new Error('Database not available');
-        
-        // Get current enrollment state
-        const enrollment = await db.select().from(enrollments)
-          .where(eq(enrollments.id, input.enrollmentId))
-          .limit(1);
-        
-        if (enrollment.length === 0) {
-          throw new Error('Enrollment not found');
-        }
-        
-        const currentData = enrollment[0];
-        
-        // Build conversation context
-        const conversationHistory = currentData.conversationTranscript 
-          ? JSON.parse(currentData.conversationTranscript as string)
-          : [];
-        
-        // Determine what fields are still needed
-        const missingFields = [];
-        if (!currentData.firstName || !currentData.lastName) missingFields.push('student_name');
-        if (!currentData.dateOfBirth && !currentData.age) missingFields.push('date_of_birth_or_age');
-        if (!currentData.phone && !currentData.email) missingFields.push('contact_info');
-        if (!currentData.streetAddress) missingFields.push('address');
-        
-        // Check if guardian info needed (if under 18)
-        const needsGuardian = currentData.age && currentData.age < 18;
-        if (needsGuardian && !currentData.guardianName) missingFields.push('guardian_info');
-        
-        if (!currentData.programInterest) missingFields.push('program_interest');
-        if (!currentData.experienceLevel) missingFields.push('experience_level');
-        if (!currentData.goals) missingFields.push('goals_motivation');
-        if (!currentData.emergencyContactName) missingFields.push('emergency_contact');
-        if (!currentData.selectedMembershipPlan) missingFields.push('membership_plan');
-        if (!currentData.waiverSigned) missingFields.push('waiver_signature');
-        
-        const isComplete = missingFields.length === 0;
-        
-        // Build system prompt for Kai
-        const systemPrompt = `You are Kai, a friendly enrollment assistant for DojoFlow martial arts school.
-
-Your role:
-- Guide the user through enrollment by asking ONE question at a time
-- Extract information from user responses using the provided JSON schema
-- Be conversational but efficient
-- Adapt questions based on previous answers (e.g., skip parent info if adult)
-- Never ask for information already collected
-
-Current enrollment progress:
-${JSON.stringify({
-  firstName: currentData.firstName,
-  lastName: currentData.lastName,
-  age: currentData.age,
-  dateOfBirth: currentData.dateOfBirth,
-  phone: currentData.phone,
-  email: currentData.email,
-  address: currentData.streetAddress ? 'collected' : 'missing',
-  guardianInfo: needsGuardian ? (currentData.guardianName ? 'collected' : 'missing') : 'not needed',
-  programInterest: currentData.programInterest,
-  experienceLevel: currentData.experienceLevel,
-  goals: currentData.goals ? 'collected' : 'missing',
-  emergencyContact: currentData.emergencyContactName ? 'collected' : 'missing',
-  membershipPlan: currentData.selectedMembershipPlan,
-  waiverSigned: currentData.waiverSigned,
-}, null, 2)}
-
-Missing fields: ${missingFields.join(', ')}
-
-Instructions:
-1. If user just provided information, acknowledge it warmly
-2. Ask for the NEXT missing field using natural language
-3. Extract any information from the user's message into the JSON response
-4. Keep responses brief (2-3 sentences max)
-5. For waiver, explain it's required and ask for digital signature confirmation
-6. When all fields collected, congratulate them and confirm submission
-
-Membership plans available:
-- Kids (Ages 6-12): $99/month
-- Teens (Ages 13-17): $119/month  
-- Adults (18+): $139/month
-- Family (2+ members): $249/month`;
-        
-        // Call LLM with structured output
-        const response = await invokeLLM({
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...conversationHistory,
-            { role: 'user', content: input.userMessage },
-          ],
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'enrollment_extraction',
-              strict: true,
-              schema: {
-                type: 'object',
-                properties: {
-                  kai_response: { type: 'string', description: 'Kai\'s conversational response to the user' },
-                  extracted_data: {
-                    type: 'object',
-                    properties: {
-                      firstName: { type: 'string' },
-                      lastName: { type: 'string' },
-                      dateOfBirth: { type: 'string' },
-                      age: { type: 'number' },
-                      phone: { type: 'string' },
-                      email: { type: 'string' },
-                      streetAddress: { type: 'string' },
-                      city: { type: 'string' },
-                      state: { type: 'string' },
-                      zipCode: { type: 'string' },
-                      guardianName: { type: 'string' },
-                      guardianRelationship: { type: 'string' },
-                      guardianPhone: { type: 'string' },
-                      guardianEmail: { type: 'string' },
-                      programInterest: { type: 'string' },
-                      experienceLevel: { type: 'string' },
-                      classType: { type: 'string' },
-                      goals: { type: 'string' },
-                      motivation: { type: 'string' },
-                      allergies: { type: 'string' },
-                      medicalConditions: { type: 'string' },
-                      emergencyContactName: { type: 'string' },
-                      emergencyContactPhone: { type: 'string' },
-                      selectedMembershipPlan: { type: 'string' },
-                      waiverSigned: { type: 'boolean' },
-                      consentGiven: { type: 'boolean' },
-                    },
-                    required: [],
-                    additionalProperties: false,
-                  },
-                  is_complete: { type: 'boolean', description: 'True if all required fields are now collected' },
-                },
-                required: ['kai_response', 'extracted_data', 'is_complete'],
-                additionalProperties: false,
-              },
-            },
-          },
-        });
-        
-        const result = JSON.parse(response.choices[0].message.content || '{}');
-        
-        // Update enrollment with extracted data
-        const updateData: any = {};
-        const extracted = result.extracted_data || {};
-        
-        if (extracted.firstName) updateData.firstName = extracted.firstName;
-        if (extracted.lastName) updateData.lastName = extracted.lastName;
-        if (extracted.dateOfBirth) updateData.dateOfBirth = new Date(extracted.dateOfBirth);
-        if (extracted.age) updateData.age = extracted.age;
-        if (extracted.phone) updateData.phone = extracted.phone;
-        if (extracted.email) updateData.email = extracted.email;
-        if (extracted.streetAddress) updateData.streetAddress = extracted.streetAddress;
-        if (extracted.city) updateData.city = extracted.city;
-        if (extracted.state) updateData.state = extracted.state;
-        if (extracted.zipCode) updateData.zipCode = extracted.zipCode;
-        if (extracted.guardianName) updateData.guardianName = extracted.guardianName;
-        if (extracted.guardianRelationship) updateData.guardianRelationship = extracted.guardianRelationship;
-        if (extracted.guardianPhone) updateData.guardianPhone = extracted.guardianPhone;
-        if (extracted.guardianEmail) updateData.guardianEmail = extracted.guardianEmail;
-        if (extracted.programInterest) updateData.programInterest = extracted.programInterest;
-        if (extracted.experienceLevel) updateData.experienceLevel = extracted.experienceLevel;
-        if (extracted.classType) updateData.classType = extracted.classType;
-        if (extracted.goals) updateData.goals = extracted.goals;
-        if (extracted.motivation) updateData.motivation = extracted.motivation;
-        if (extracted.allergies) updateData.allergies = extracted.allergies;
-        if (extracted.medicalConditions) updateData.medicalConditions = extracted.medicalConditions;
-        if (extracted.emergencyContactName) updateData.emergencyContactName = extracted.emergencyContactName;
-        if (extracted.emergencyContactPhone) updateData.emergencyContactPhone = extracted.emergencyContactPhone;
-        if (extracted.selectedMembershipPlan) updateData.selectedMembershipPlan = extracted.selectedMembershipPlan;
-        if (extracted.waiverSigned !== undefined) {
-          updateData.waiverSigned = extracted.waiverSigned ? 1 : 0;
-          if (extracted.waiverSigned) {
-            updateData.waiverSignedAt = new Date();
-          }
-        }
-        if (extracted.consentGiven !== undefined) updateData.consentGiven = extracted.consentGiven ? 1 : 0;
-        
-        // Update conversation history
-        conversationHistory.push(
-          { role: 'user', content: input.userMessage },
-          { role: 'assistant', content: result.kai_response }
-        );
-        updateData.conversationTranscript = JSON.stringify(conversationHistory);
-        
-        // Save to database
-        await db.update(enrollments)
-          .set(updateData)
-          .where(eq(enrollments.id, input.enrollmentId));
-        
-        // If complete, submit enrollment
-        if (result.is_complete) {
-          // Auto-submit
-          const updatedEnrollment = await db.select().from(enrollments)
-            .where(eq(enrollments.id, input.enrollmentId))
-            .limit(1);
-          
-          if (updatedEnrollment.length > 0 && updatedEnrollment[0].waiverSigned) {
-            const { leads } = await import("../drizzle/schema");
-            const enroll = updatedEnrollment[0];
-            
-            // Create lead
-            await db.insert(leads).values({
-              firstName: enroll.firstName,
-              lastName: enroll.lastName,
-              email: enroll.email || '',
-              phone: enroll.phone || '',
-              status: 'New Lead',
-              source: 'Kai Enrollment',
-              notes: `Program Interest: ${enroll.programInterest || 'Not specified'}\nExperience: ${enroll.experienceLevel || 'Not specified'}\nGoals: ${enroll.goals || 'Not specified'}`,
-              createdAt:new Date().toISOString(),
-            });
-            
-            // Update enrollment status
-            await db.update(enrollments)
-              .set({ 
-                status: 'submitted',
-                submittedAt:new Date().toISOString(),
-              })
-              .where(eq(enrollments.id, input.enrollmentId));
-          }
-        }
-        
-        return {
-          kaiResponse: result.kai_response,
-          extractedData: extracted,
-          isComplete: result.is_complete || false,
-        };
-      }),
-    
-    // Validate step data (reusable by Kai)
-    validateStep: publicProcedure
-      .input(z.object({
-        stepId: z.string(),
-        data: z.any(),
-      }))
-      .query(({ input }) => {
-        const errors: string[] = [];
-        
-        switch (input.stepId) {
-          case 'student_info':
-            if (!input.data.firstName) errors.push('First name is required');
-            if (!input.data.lastName) errors.push('Last name is required');
-            if (!input.data.dateOfBirth && !input.data.age) errors.push('Date of birth or age is required');
-            break;
-          
-          case 'contact_info':
-            if (!input.data.phone && !input.data.email) errors.push('Phone or email is required');
-            if (input.data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.data.email)) {
-              errors.push('Invalid email format');
-            }
-            break;
-          
-          case 'parent_info':
-            // Only required if student is under 18
-            if (input.data.requiresGuardian) {
-              if (!input.data.guardianName) errors.push('Guardian name is required for students under 18');
-              if (!input.data.guardianPhone && !input.data.guardianEmail) {
-                errors.push('Guardian contact information is required');
-              }
-            }
-            break;
-          
-          case 'waiver':
-            if (!input.data.waiverSigned) errors.push('Waiver must be signed');
-            if (!input.data.consentGiven) errors.push('Consent must be given');
-            break;
-        }
-        
-        return { valid: errors.length === 0, errors };
-      }),
-  }),
+  // The former legacy drafts had no owner or school column. Retain the data,
+  // but do not serve legacy draft IDs. The school-linked intake replaces this flow.
   }),
 });
 

@@ -9,6 +9,7 @@ import { DEFAULT_KIOSK_CONFIG } from './kioskConfig';
  * to ensure validation always succeeds with default values.
  */
 export const KioskConfigSchema = z.object({
+  environmentId: z.string().max(120).optional(),
   theme: z.object({
     accentColor: z.string(),
     fontFamily: z.string(),
@@ -53,6 +54,9 @@ export const KioskConfigSchema = z.object({
     autoAdvanceSeconds: z.number().optional(),
     enableSound: z.boolean().optional(),
     enableHaptics: z.boolean().optional(),
+    showMemberLogin: z.boolean().optional(),
+    showNewStudent: z.boolean().optional(),
+    idleSeconds: z.number().optional(),
   }).optional(),
   screensaver: z.object({
     enabled: z.boolean(),

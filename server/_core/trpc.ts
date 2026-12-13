@@ -55,6 +55,9 @@ const requireOrganization = t.middleware(async opts => {
     throw new TRPCError({ code: "UNAUTHORIZED", message: UNAUTHED_ERR_MSG });
   }
 
+  if (opts.type === "mutation" && ctx.organizationRole === "read_only") {
+    throw new TRPCError({code:"FORBIDDEN", message:"This school grants view-only access."});
+  }
   if (!ctx.currentOrganizationId) {
     throw new TRPCError({
       code: "FORBIDDEN",

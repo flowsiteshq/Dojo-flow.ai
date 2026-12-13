@@ -6,7 +6,7 @@
  */
 
 import { getDb } from "./db";
-import { aiCreditBalance, aiCreditTransactions } from "../drizzle/schema";
+import { aiCreditBalance, aiCreditTransactions, organizations } from "../drizzle/schema";
 import { eq } from "drizzle-orm";
 
 /**
@@ -117,74 +117,15 @@ export async function deductCredits(params: {
       };
     }
 
-    // Check balance first
-    const balanceCheck = await checkSufficientBalance(organizationId, amount);
-    if (!balanceCheck.sufficient) {
-      return {
-        success: false,
-        newBalance: balanceCheck.currentBalance,
-        error: balanceCheck.message,
-      };
-    }
-
-    // Get current balance to calculate usage correctly
-    const currentBalanceRecord = await db
-      .select()
-      .from(aiCreditBalance)
-      .where(eq(aiCreditBalance.organizationId, organizationId))
-      .limit(1);
-
-    if (!currentBalanceRecord || currentBalanceRecord.length === 0) {
-      return {
-        success: false,
-        newBalance: 0,
-        error: "Credit balance not found",
-      };
-    }
-
-    const currentBalance = currentBalanceRecord[0].balance;
-    const currentPeriodUsed = currentBalanceRecord[0].periodUsed;
-    const currentTotalUsed = currentBalanceRecord[0].totalUsed;
-
-    // Deduct credits and increment usage counters
-    const updated = await db
-      .update(aiCreditBalance)
-      .set({
-        balance: currentBalance - amount,
-        periodUsed: currentPeriodUsed + amount,
-        totalUsed: currentTotalUsed + amount,
-      })
-      .where(eq(aiCreditBalance.organizationId, organizationId));
-
-    if (!updated) {
-      return {
-        success: false,
-        newBalance: currentBalance,
-        error: "Failed to update credit balance",
-      };
-    }
-
-    const newBalance = currentBalance - amount;
-
-    // Log transaction
-    const transaction = await db
-      .insert(aiCreditTransactions)
-      .values({
-        organizationId,
-        type: 'deduction',
-        amount: -amount, // Negative for deductions
-        taskType,
-        description,
-        metadata: metadata ? JSON.stringify(metadata) : null,
-        balanceAfter: newBalance,
-        createdAt:new Date().toISOString(),
-      });
-
-    return {
-      success: true,
-      newBalance,
-      transactionId: Number(transaction.insertId),
-    };
+    if(!Number.isSafeInteger(amount)||amount<=0)throw new Error("Invalid credit cost.");
+    return await db.transaction(async tx=>{
+      const [row]=await tx.select().from(aiCreditBalance).where(eq(aiCreditBalance.organizationId,organizationId)).limit(1).for("update");
+      if(!row||row.balance<amount)return {success:false,newBalance:row?.balance??0,error:"Insufficient credits."};
+      const newBalance=row.balance-amount;
+      await tx.update(aiCreditBalance).set({balance:newBalance,periodUsed:row.periodUsed+amount,totalUsed:row.totalUsed+amount}).where(eq(aiCreditBalance.organizationId,organizationId));
+      const [entry]=await tx.insert(aiCreditTransactions).values({organizationId,type:'deduction',amount:-amount,taskType,description,metadata:metadata?JSON.stringify(metadata):null,balanceAfter:newBalance});
+      return {success:true,newBalance,transactionId:Number(entry.insertId)};
+    });
   } catch (error) {
     console.error("[CreditConsumption] Error deducting credits:", error);
     return {
@@ -217,66 +158,28 @@ export async function addCredits(params: {
       };
     }
 
-    // Get current balance
-    const balance = await db
-      .select()
-      .from(aiCreditBalance)
-      .where(eq(aiCreditBalance.organizationId, organizationId))
-      .limit(1);
-
-    if (!balance || balance.length === 0) {
-      return {
-        success: false,
-        newBalance: 0,
-        error: "No credit balance found",
-      };
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      return { success: false, newBalance: 0, error: "Invalid credit amount" };
     }
+    return await db.transaction(async tx => {
+      const [balance] = await tx.select().from(aiCreditBalance)
+        .where(eq(aiCreditBalance.organizationId, organizationId)).limit(1).for("update");
+      if (!balance) return { success: false, newBalance: 0, error: "No credit balance found" };
 
-    const currentBalance = balance[0].balance;
-    const currentTotalPurchased = balance[0].totalPurchased;
-    const newBalance = currentBalance + amount;
-
-    // Add credits and update purchase counter
-    const updated = await db
-      .update(aiCreditBalance)
-      .set({
+      const newBalance = balance.balance + amount;
+      await tx.update(aiCreditBalance).set({
         balance: newBalance,
-        totalPurchased: source === 'top_up' ? currentTotalPurchased + amount : currentTotalPurchased,
-        updatedAt:new Date().toISOString(),
-      })
-      .where(eq(aiCreditBalance.organizationId, organizationId));
+        totalPurchased: balance.totalPurchased + (source === 'top_up' ? amount : 0),
+      }).where(eq(aiCreditBalance.organizationId, organizationId));
 
-    if (!updated) {
-      return {
-        success: false,
-        newBalance: currentBalance,
-        error: "Failed to update credit balance",
-      };
-    }
-
-    // Log transaction
-    const transactionType = source === 'subscription' ? 'allocation' : 
-                           source === 'top_up' ? 'purchase' : 
-                           source === 'refund' ? 'refund' : 'bonus';
-    
-    const transaction = await db
-      .insert(aiCreditTransactions)
-      .values({
+      const [entry] = await tx.insert(aiCreditTransactions).values({
         organizationId,
-        type: transactionType as any,
-        amount: amount, // Positive for additions
-        taskType: null, // No task type for credit additions
-        description,
+        type: source === 'subscription' ? 'allocation' : source === 'top_up' ? 'purchase' : source,
+        amount, description, balanceAfter: newBalance,
         metadata: metadata ? JSON.stringify(metadata) : null,
-        balanceAfter: newBalance,
-        createdAt:new Date().toISOString(),
       });
-
-    return {
-      success: true,
-      newBalance,
-      transactionId: Number(transaction.insertId),
-    };
+      return { success: true, newBalance, transactionId: Number(entry.insertId) };
+    });
   } catch (error) {
     console.error("[CreditConsumption] Error adding credits:", error);
     return {
@@ -297,57 +200,37 @@ export async function getCreditBalance(organizationId: number): Promise<{
   renewalDate: Date | null;
 }> {
   const db = await getDb();
-  if (!db) {
-    return {
-      creditsRemaining: 0,
-      creditsUsed: 0,
-      planAllowance: 0,
-      renewalDate: null,
-    };
-  }
+  if (!db) throw new Error("Credit balance unavailable.");
+  const [known] = await db.select().from(aiCreditBalance)
+    .where(eq(aiCreditBalance.organizationId, organizationId)).limit(1);
+  if (known) return presentBalance(known);
 
-  const balance = await db
-    .select()
-    .from(aiCreditBalance)
-    .where(eq(aiCreditBalance.organizationId, organizationId))
-    .limit(1);
+  // Preserve the existing starter allowance, but serialize first reads on the
+  // school record. The balance table's organization index is not unique.
+  return db.transaction(async tx => {
+    const [school] = await tx.select({id:organizations.id}).from(organizations)
+      .where(eq(organizations.id, organizationId)).for("update");
+    if (!school) throw new Error("School unavailable.");
+    const [existing] = await tx.select().from(aiCreditBalance)
+      .where(eq(aiCreditBalance.organizationId, organizationId)).limit(1).for("update");
+    if (existing) return presentBalance(existing);
+    const now = new Date();
+    const nextReset = new Date(now.getTime() + 30 * 86400000);
+    const stamp = (d: Date) => d.toISOString().slice(0,19).replace("T"," ");
+    await tx.insert(aiCreditBalance).values({
+      organizationId, balance: 1000, periodAllowance: 1000,
+      lastResetAt: stamp(now), nextResetAt: stamp(nextReset),
+      createdAt: stamp(now), updatedAt: stamp(now),
+    });
+    return {creditsRemaining:1000, creditsUsed:0, planAllowance:1000, renewalDate:nextReset};
+  });
+}
 
-  if (!balance || balance.length === 0) {
-    // Auto-initialize with 1,000 starter credits for new organizations
-    try {
-      const now = new Date().toISOString();
-      const nextReset = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-      await db.insert(aiCreditBalance).values({
-        organizationId,
-        balance: 1000,
-        periodAllowance: 1000,
-        periodUsed: 0,
-        totalPurchased: 0,
-        totalUsed: 0,
-        lowCreditThreshold: 50,
-        lowCreditAlertSent: 0,
-        lastResetAt: now,
-        nextResetAt: nextReset,
-        createdAt: now,
-        updatedAt: now,
-      });
-      console.log(`[Credits] Auto-initialized 1,000 starter credits for org ${organizationId}`);
-      return {
-        creditsRemaining: 1000,
-        creditsUsed: 0,
-        planAllowance: 1000,
-        renewalDate: new Date(nextReset),
-      };
-    } catch (initError) {
-      console.error('[Credits] Failed to auto-initialize credits:', initError);
-      return { creditsRemaining: 0, creditsUsed: 0, planAllowance: 0, renewalDate: null };
-    }
-  }
-
+function presentBalance(row: typeof aiCreditBalance.$inferSelect) {
   return {
-    creditsRemaining: balance[0].balance,
-    creditsUsed: balance[0].periodUsed,
-    planAllowance: balance[0].periodAllowance,
-    renewalDate: balance[0].nextResetAt ? new Date(balance[0].nextResetAt) : null,
+    creditsRemaining: row.balance,
+    creditsUsed: row.periodUsed,
+    planAllowance: row.periodAllowance,
+    renewalDate: row.nextResetAt ? new Date(row.nextResetAt) : null,
   };
 }

@@ -1,167 +1,191 @@
-/**
- * Classes Router - Class schedule management
- * Provides endpoints for managing class schedules across locations
- */
-
-import { router, publicProcedure } from "./_core/trpc";
+import { orgScopedProcedure, router } from "./_core/trpc";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
+import { and, eq, inArray, sql, getTableColumns } from "drizzle-orm";
+import {
+  classes,
+  classEnrollments,
+  floorPlans,
+  locations,
+  students,
+  teamMembers,
+} from "../drizzle/schema";
 
-export const classesRouter = router({
-  /**
-   * Get all classes for the current organization
-   */
-  getAll: publicProcedure.query(async ({ ctx }) => {
-    if (!ctx.db) {
-      throw new TRPCError({
-        code: "INTERNAL_SERVER_ERROR",
-        message: "Database not available",
-      });
-    }
+const id = z.number().int().positive();
+const clock = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Choose a valid time");
+const classFields = z.object({
+  name: z.string().trim().min(1).max(255),
+  dayOfWeek: z.string().trim().min(1).max(160),
+  time: z.string().trim().min(1).max(50),
+  startTime: clock.nullish(),
+  endTime: clock.nullish(),
+  capacity: z.number().int().positive().max(10000),
+  instructor: z.string().trim().max(255).nullish(),
+  instructorId: id.nullish(),
+  program: z.string().trim().max(255).nullish(),
+  level: z.string().trim().max(50).nullish(),
+  room: z.string().trim().max(100).nullish(),
+  locationId: id.nullish(),
+  floorPlanId: id.nullish(),
+  startDate: z.coerce.date().nullish(),
+  endDate: z.coerce.date().nullish(),
+  duration: z.number().int().positive().max(1440).optional(),
+  recurringPattern: z
+    .enum(["weekly", "biweekly", "monthly", "one_time"])
+    .optional(),
+  notes: z.string().trim().max(10000).nullish(),
+});
+const classProcedure = orgScopedProcedure.use(({ ctx, next }) => {
+  if (!ctx.db)
+    throw new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "Database unavailable",
+    });
+  return next({ ctx: { ...ctx, db: ctx.db } });
+});
+function invalid(message: string): never {
+  throw new TRPCError({ code: "BAD_REQUEST", message });
+}
+function missing(): never {
+  throw new TRPCError({ code: "NOT_FOUND", message: "Class not found" });
+}
+const active = (org: number) =>
+  and(eq(classes.organizationId, org), eq(classes.isActive, 1));
+// Count active registrations, not a client-supplied or potentially stale counter.
+const enrollmentCount = sql`(SELECT COUNT(*) FROM ${classEnrollments} INNER JOIN ${students}
+  ON ${students.id} = ${classEnrollments.studentId} WHERE ${classEnrollments.classId} = ${classes.id}
+  AND ${students.organizationId} = ${classes.organizationId} AND ${classEnrollments.status} = 'active')`;
+// Keep references qualified inside the correlated query in a single-table SELECT.
+const enrolled = sql<number>`${enrollmentCount}`.mapWith(Number);
+const fields = { ...getTableColumns(classes), enrolled };
 
-    const { classes } = await import("../drizzle/schema");
-    const { eq, and } = await import("drizzle-orm");
-
-    // Get organization ID from context
-    const organizationId = ctx.currentOrganizationId;
-    
-    console.log('[ClassesRouter] getAll - organizationId:', organizationId);
-    
-    if (!organizationId) {
-      console.log('[ClassesRouter] No organizationId, returning empty array');
-      // Return empty array for unauthenticated users or users without org
-      return [];
-    }
-
-    const result = await ctx.db
-      .select()
-      .from(classes)
+type Db = NonNullable<Awaited<ReturnType<typeof import("./db").getDb>>>;
+async function prepare(
+  db: Pick<Db, "select">,
+  org: number,
+  input: Partial<z.infer<typeof classFields>>,
+  current?: typeof classes.$inferSelect
+) {
+  const changes = { ...input };
+  if (input.instructorId) {
+    const [person] = await db
+      .select({ name: teamMembers.name })
+      .from(teamMembers)
       .where(
         and(
-          eq(classes.organizationId, organizationId),
-          eq(classes.isActive, 1)
+          eq(teamMembers.id, input.instructorId),
+          eq(teamMembers.organizationId, org),
+          eq(teamMembers.isActive, 1)
         )
-      )
-      .orderBy(classes.dayOfWeek, classes.time);
+      );
+    if (!person) invalid("Select an active instructor in this school.");
+    changes.instructor = person.name;
+  }
+  const planId =
+    input.floorPlanId === undefined ? current?.floorPlanId : input.floorPlanId;
+  if (planId) {
+    const [plan] = await db
+      .select({ locationId: locations.id })
+      .from(floorPlans)
+      .innerJoin(locations, eq(floorPlans.locationId, locations.id))
+      .where(
+        and(
+          eq(floorPlans.id, planId),
+          eq(locations.organizationId, org),
+          eq(floorPlans.isActive, 1)
+        )
+      );
+    if (!plan || (input.locationId && input.locationId !== plan.locationId))
+      invalid("Choose a room at this school.");
+    changes.locationId = plan.locationId;
+  } else if (input.locationId) {
+    const [location] = await db
+      .select({ id: locations.id })
+      .from(locations)
+      .where(
+        and(
+          eq(locations.id, input.locationId),
+          eq(locations.organizationId, org)
+        )
+      );
+    if (!location) invalid("Choose a location at this school.");
+  }
+  if (input.startTime !== undefined || input.endTime !== undefined) {
+    const start =
+      input.startTime === undefined ? current?.startTime : input.startTime;
+    const end = input.endTime === undefined ? current?.endTime : input.endTime;
+    if (!start || !end || start >= end)
+      invalid("End time must be after start time.");
+    const minutes = (v: string) =>
+      Number(v.slice(0, 2)) * 60 + Number(v.slice(3));
+    changes.duration = minutes(end) - minutes(start);
+    const label = (v: string) =>
+      (Number(v.slice(0, 2)) % 12 || 12) +
+      v.slice(2, 5) +
+      (v < "12" ? " AM" : " PM");
+    changes.time = label(start) + " - " + label(end);
+  }
+  return changes;
+}
 
-    console.log('[ClassesRouter] getAll - result count:', result.length);
-    console.log('[ClassesRouter] getAll - first 3 classes:', result.slice(0, 3));
-
-    return result;
-  }),
-
-  /**
-   * Get classes by location ID
-   */
-  getByLocation: publicProcedure
-    .input(z.object({ locationId: z.number() }))
-    .query(async ({ ctx, input }) => {
-      if (!ctx.db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database not available",
-        });
-      }
-
-      const { classes } = await import("../drizzle/schema");
-      const { eq, and } = await import("drizzle-orm");
-
-      const result = await ctx.db
-        .select()
+export const classesRouter = router({
+  getAll: classProcedure.query(({ ctx }) =>
+    ctx.db
+      .select(fields)
+      .from(classes)
+      .where(active(ctx.currentOrganizationId))
+      .orderBy(classes.dayOfWeek, classes.startTime)
+  ),
+  getByLocation: classProcedure
+    .input(z.object({ locationId: id }))
+    .query(({ ctx, input }) =>
+      ctx.db
+        .select(fields)
         .from(classes)
         .where(
           and(
-            eq(classes.locationId, input.locationId),
-            eq(classes.isActive, 1)
+            active(ctx.currentOrganizationId),
+            eq(classes.locationId, input.locationId)
           )
         )
-        .orderBy(classes.dayOfWeek, classes.time);
-
-      return result;
-    }),
-
-  /**
-   * Get classes by day of week
-   */
-  getByDay: publicProcedure
-    .input(z.object({ dayOfWeek: z.string(), locationId: z.number().optional() }))
+        .orderBy(classes.dayOfWeek, classes.startTime)
+    ),
+  getByDay: classProcedure
+    .input(
+      z.object({
+        dayOfWeek: z.string().trim().min(1),
+        locationId: id.optional(),
+      })
+    )
     .query(async ({ ctx, input }) => {
-      if (!ctx.db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database not available",
-        });
-      }
-
-      const { classes } = await import("../drizzle/schema");
-      const { eq, and } = await import("drizzle-orm");
-
-      const organizationId = ctx.currentOrganizationId;
-      
-      if (!organizationId) {
-        return [];
-      }
-
-      const conditions = [
-        eq(classes.organizationId, organizationId),
-        eq(classes.dayOfWeek, input.dayOfWeek),
-        eq(classes.isActive, 1)
-      ];
-
-      if (input.locationId) {
-        conditions.push(eq(classes.locationId, input.locationId));
-      }
-
-      const result = await ctx.db
-        .select()
+      const data = await ctx.db
+        .select(fields)
         .from(classes)
-        .where(and(...conditions))
-        .orderBy(classes.time);
-
-      return result;
+        .where(
+          and(
+            active(ctx.currentOrganizationId),
+            input.locationId
+              ? eq(classes.locationId, input.locationId)
+              : undefined
+          )
+        )
+        .orderBy(classes.startTime);
+      const day = input.dayOfWeek.slice(0, 3).toLowerCase();
+      return data.filter(c =>
+        c.dayOfWeek
+          ?.toLowerCase()
+          .split(/[^a-z]+/)
+          .some(d => d.slice(0, 3) === day)
+      );
     }),
-
-  /**
-   * Get available class times (for chatbot scheduling)
-   */
-  getAvailableTimes: publicProcedure
-    .input(z.object({ 
-      locationId: z.number().optional(),
-      program: z.string().optional()
-    }))
+  getAvailableTimes: classProcedure
+    .input(
+      z.object({ locationId: id.optional(), program: z.string().optional() })
+    )
     .query(async ({ ctx, input }) => {
-      if (!ctx.db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database not available",
-        });
-      }
-
-      const { classes } = await import("../drizzle/schema");
-      const { eq, and, lt } = await import("drizzle-orm");
-
-      const organizationId = ctx.currentOrganizationId;
-      
-      if (!organizationId) {
-        return [];
-      }
-
-      const conditions = [
-        eq(classes.organizationId, organizationId),
-        eq(classes.isActive, 1),
-        // Only show classes with available spots
-        lt(classes.enrolled, classes.capacity)
-      ];
-
-      if (input.locationId) {
-        conditions.push(eq(classes.locationId, input.locationId));
-      }
-
-      if (input.program) {
-        conditions.push(eq(classes.program, input.program));
-      }
-
-      const result = await ctx.db
+      const data = await ctx.db
         .select({
           id: classes.id,
           name: classes.name,
@@ -170,214 +194,153 @@ export const classesRouter = router({
           program: classes.program,
           level: classes.level,
           instructor: classes.instructor,
-          availableSpots: classes.capacity - classes.enrolled,
           capacity: classes.capacity,
-          enrolled: classes.enrolled,
+          enrolled,
         })
         .from(classes)
-        .where(and(...conditions))
-        .orderBy(classes.dayOfWeek, classes.time);
-
-      return result;
+        .where(
+          and(
+            active(ctx.currentOrganizationId),
+            input.locationId
+              ? eq(classes.locationId, input.locationId)
+              : undefined,
+            input.program ? eq(classes.program, input.program) : undefined
+          )
+        )
+        .orderBy(classes.dayOfWeek, classes.startTime);
+      return data
+        .filter(c => c.capacity > c.enrolled)
+        .map(c => ({ ...c, availableSpots: c.capacity - c.enrolled }));
     }),
-
-  /**
-   * Create a new class
-   */
-  create: publicProcedure
-    .input(z.object({
-      name: z.string(),
-      dayOfWeek: z.string(),
-      time: z.string(),
-      capacity: z.number().default(20),
-      instructor: z.string().optional(),
-      instructorId: z.number().optional(),
-      program: z.string().optional(),
-      level: z.string().optional(),
-      room: z.string().optional(),
-      ageRange: z.string().optional(),
-      locationId: z.number().optional(),
-      startDate: z.string().optional(),
-      endDate: z.string().optional(),
-      duration: z.number().default(60),
-      recurringPattern: z.enum(['weekly', 'biweekly', 'monthly', 'one_time']).default('weekly'),
-      notes: z.string().optional(),
-    }))
+  forStudent: classProcedure
+    .input(z.object({ studentId: id }))
+    .query(({ ctx, input }) =>
+      ctx.db
+        .select({
+          id: classes.id,
+          name: classes.name,
+          dayOfWeek: classes.dayOfWeek,
+          time: classes.time,
+          instructor: classes.instructor,
+          room: classes.room,
+        })
+        .from(classEnrollments)
+        .innerJoin(classes, eq(classes.id, classEnrollments.classId))
+        .innerJoin(students, eq(students.id, classEnrollments.studentId))
+        .where(
+          and(
+            active(ctx.currentOrganizationId),
+            eq(students.organizationId, ctx.currentOrganizationId),
+            eq(students.id, input.studentId),
+            eq(classEnrollments.status, "active")
+          )
+        )
+        .orderBy(classes.startTime)
+    ),
+  getEnrolledStudents: classProcedure
+    .input(z.object({ classId: id }))
+    .query(async ({ ctx, input }) => {
+      const org = ctx.currentOrganizationId;
+      const [course] = await ctx.db
+        .select({ id: classes.id })
+        .from(classes)
+        .where(and(active(org), eq(classes.id, input.classId)));
+      if (!course) missing();
+      return ctx.db
+        .select({
+          id: students.id,
+          firstName: students.firstName,
+          lastName: students.lastName,
+          program: students.program,
+          beltRank: students.beltRank,
+        })
+        .from(classEnrollments)
+        .innerJoin(students, eq(students.id, classEnrollments.studentId))
+        .where(
+          and(
+            eq(students.organizationId, org),
+            eq(classEnrollments.classId, input.classId),
+            eq(classEnrollments.status, "active")
+          )
+        )
+        .orderBy(students.lastName, students.firstName);
+    }),
+  create: classProcedure
+    .input(
+      classFields.extend({ capacity: classFields.shape.capacity.default(20) })
+    )
     .mutation(async ({ ctx, input }) => {
-      if (!ctx.user) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "User not authenticated",
+      const extra = await prepare(ctx.db, ctx.currentOrganizationId, input);
+      const [result] = await ctx.db
+        .insert(classes)
+        .values({
+          ...input,
+          ...extra,
+          organizationId: ctx.currentOrganizationId,
+          enrolled: 0,
+          isActive: 1,
         });
-      }
-
-      if (!ctx.db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database not available",
-        });
-      }
-
-      const { classes } = await import("../drizzle/schema");
-      const organizationId = ctx.currentOrganizationId;
-
-      if (!organizationId) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "No organization found",
-        });
-      }
-
-      const result = await ctx.db.insert(classes).values({
-        ...input,
-        organizationId,
-        enrolled: 0,
-        isActive: 1,
-      });
-
       return { success: true, id: result.insertId };
     }),
-
-  /**
-   * Update a class
-   */
-  update: publicProcedure
-    .input(z.object({
-      id: z.number(),
-      name: z.string().optional(),
-      dayOfWeek: z.string().optional(),
-      time: z.string().optional(),
-      capacity: z.number().optional(),
-      instructor: z.string().optional(),
-      instructorId: z.number().optional(),
-      program: z.string().optional(),
-      level: z.string().optional(),
-      room: z.string().optional(),
-      ageRange: z.string().optional(),
-      locationId: z.number().optional(),
-      startDate: z.string().optional(),
-      endDate: z.string().optional(),
-      duration: z.number().optional(),
-      recurringPattern: z.enum(['weekly', 'biweekly', 'monthly', 'one_time']).optional(),
-      notes: z.string().optional(),
-      isActive: z.number().optional(),
-    }))
+  update: classProcedure
+    .input(
+      classFields
+        .partial()
+        .extend({
+          id,
+          isActive: z.union([z.literal(0), z.literal(1)]).optional(),
+        })
+    )
     .mutation(async ({ ctx, input }) => {
-      if (!ctx.user) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "User not authenticated",
-        });
-      }
-
-      if (!ctx.db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database not available",
-        });
-      }
-
-      const { classes } = await import("../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-
-      const { id, ...updateData } = input;
-
-      await ctx.db
-        .update(classes)
-        .set(updateData)
-        .where(eq(classes.id, id));
-
-      return { success: true };
-    }),
-
-  /**
-   * Delete a class (soft delete)
-   */
-  delete: publicProcedure
-    .input(z.object({ id: z.number() }))
-    .mutation(async ({ ctx, input }) => {
-      if (!ctx.user) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "User not authenticated",
-        });
-      }
-
-      if (!ctx.db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database not available",
-        });
-      }
-
-      const { classes } = await import("../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-
-      await ctx.db
-        .update(classes)
-        .set({ isActive: 0 })
-        .where(eq(classes.id, input.id));
-
-      return { success: true };
-    }),
-
-  /**
-   * Bulk delete multiple classes
-   */
-  bulkDelete: publicProcedure
-    .input(z.object({ ids: z.array(z.number()) }))
-    .mutation(async ({ ctx, input }) => {
-      if (!ctx.user) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "User not authenticated",
-        });
-      }
-
-      if (!ctx.db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database not available",
-        });
-      }
-
-      const { classes } = await import("../drizzle/schema");
-      const { inArray } = await import("drizzle-orm");
-
-      // Soft delete by setting isActive to 0
-      await ctx.db
-        .update(classes)
-        .set({ isActive: 0 })
-        .where(inArray(classes.id, input.ids));
-
-      return { success: true, deletedCount: input.ids.length };
-    }),
-
-  /**
-   * Get all instructors/team members for the current organization
-   */
-  getInstructors: publicProcedure.query(async ({ ctx }) => {
-    if (!ctx.db) {
-      throw new TRPCError({
-        code: "INTERNAL_SERVER_ERROR",
-        message: "Database not available",
+      const { id, ...data } = input;
+      const scope = and(
+        eq(classes.id, id),
+        eq(classes.organizationId, ctx.currentOrganizationId)
+      );
+      return ctx.db.transaction(async tx => {
+        const [course] = await tx
+          .select(fields)
+          .from(classes)
+          .where(scope)
+          .for("update");
+        if (!course) missing();
+        if (data.capacity != null && data.capacity < course.enrolled)
+          invalid("Capacity must cover the current roster.");
+        const changes = await prepare(
+          tx,
+          ctx.currentOrganizationId,
+          data,
+          course
+        );
+        await tx.update(classes).set(changes).where(scope);
+        return { success: true };
       });
-    }
-
-    const { teamMembers } = await import("../drizzle/schema");
-    const { eq, and, inArray } = await import("drizzle-orm");
-
-    const organizationId = ctx.currentOrganizationId;
-    
-    console.log('[getInstructors] Organization ID:', organizationId);
-    
-    if (!organizationId) {
-      console.log('[getInstructors] No organization ID, returning empty array');
-      return [];
-    }
-
-    // Get instructors (role = instructor) or coaches/trainers
-    const instructors = await ctx.db
+    }),
+  delete: classProcedure
+    .input(z.object({ id }))
+    .mutation(async ({ ctx, input }) => {
+      const [result] = await ctx.db
+        .update(classes)
+        .set({ isActive: 0 })
+        .where(
+          and(active(ctx.currentOrganizationId), eq(classes.id, input.id))
+        );
+      if (!result.affectedRows) missing();
+      return { success: true };
+    }),
+  bulkDelete: classProcedure
+    .input(z.object({ ids: z.array(id).min(1).max(500) }))
+    .mutation(async ({ ctx, input }) => {
+      const [result] = await ctx.db
+        .update(classes)
+        .set({ isActive: 0 })
+        .where(
+          and(active(ctx.currentOrganizationId), inArray(classes.id, input.ids))
+        );
+      return { success: true, deletedCount: result.affectedRows };
+    }),
+  getInstructors: classProcedure.query(({ ctx }) =>
+    ctx.db
       .select({
         id: teamMembers.id,
         name: teamMembers.name,
@@ -389,15 +352,17 @@ export const classesRouter = router({
       .from(teamMembers)
       .where(
         and(
-          eq(teamMembers.organizationId, organizationId),
+          eq(teamMembers.organizationId, ctx.currentOrganizationId),
           eq(teamMembers.isActive, 1),
-          inArray(teamMembers.role, ['instructor', 'coach', 'trainer', 'manager', 'owner'])
+          inArray(teamMembers.role, [
+            "instructor",
+            "coach",
+            "trainer",
+            "manager",
+            "owner",
+          ])
         )
-      );
-
-    console.log('[getInstructors] Found', instructors.length, 'instructors for org', organizationId);
-    console.log('[getInstructors] Instructors:', instructors.map(i => ({ id: i.id, name: i.name, role: i.role })));
-    
-    return instructors;
-  }),
+      )
+      .orderBy(teamMembers.name)
+  ),
 });

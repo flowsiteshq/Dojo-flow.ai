@@ -1,233 +1,52 @@
-import { useState } from 'react'
-import SettingsPortalModal from '@/components/modals/SettingsPortalModal'
-import { Link } from 'react-router-dom'
+import {lazy,Suspense} from 'react'
+import { Link,useLocation } from 'react-router-dom'
 import { useTheme } from '@/contexts/ThemeContext'
-import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
-import { useAuth } from '@/_core/hooks/useAuth'
 import { useEnvironment } from '@/contexts/EnvironmentContext'
 import { useModal } from '@/contexts/ModalContext'
-import { trpc } from '@/lib/trpc'
-import { Coins, Sun, Moon, Clapperboard, LogOut, Settings, User, Palette } from 'lucide-react'
-
+import { useFocusMode } from '@/contexts/FocusModeContext'
+import { useAuth } from '@/_core/hooks/useAuth'
+import { DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuTrigger,DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
+import { Coins,Sun,Moon,Clapperboard,LogOut,Settings,Building2,Palette,Search,Maximize,House,User,ChevronDown } from 'lucide-react'
 import { BrandLogo } from '@/components/BrandLogo'
-import { KaiVersionChip } from '@/components/KaiVersionChip'
-import { useLocation } from 'wouter'
-
-interface CommandStats {
-  active: number
-  trial: number
-  at_risk: number
-  needs_attention: number
-  pending_followups: number
-  estimated_value: number
-}
-
-interface CommandHeaderProps {
-  title: string
-  stats: CommandStats
-  isDarkMode: boolean
-}
-
-export default function CommandHeader({ title, isDarkMode }: CommandHeaderProps) {
-  const { theme, setTheme } = useTheme()
-  const { user, logout, loading: authLoading } = useAuth()
-  const { openModal: openEnvironmentModal } = useEnvironment()
-  const { openSettings } = useModal()
-
-  const isCinematic = theme === 'cinematic'
-  
-  // Get real internal credit balance from DB
-  const { data: creditBalance } = trpc.credits.getBalance.useQuery(
-    undefined,
-    { enabled: !!user?.activeOrgId, refetchInterval: 30_000 }
-  )
-  const displayCredits = creditBalance?.creditsRemaining ?? 0
-  const creditWarning = creditBalance?.warningLevel ?? 'none'
-  const creditColor = creditWarning === 'blocking' || creditWarning === 'critical'
-    ? 'text-red-400'
-    : creditWarning === 'warning'
-    ? 'text-orange-400'
-    : ''
-  
-  const handleOpenProfile = () => {
-    openSettings({ initialTab: 'profile' })
-  }
-
-  const handleOpenSettings = () => {
-    openSettings({ initialTab: 'account' })
-  }
-  
-  const handleNavigateToBilling = () => {
-    // Removed: billing navigation is now handled via Settings modal
-  }
-  
-  const getInitials = (name: string) => {
-    return name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2)
-  }
-
-  // Logo variant based on theme - using BrandLogo component
-
-  return (
-    <header 
-      className={cn(
-        "h-14 border-b flex items-center px-5 flex-shrink-0",
-        isCinematic 
-          ? "bg-black/70 backdrop-blur-xl border-white/8 text-white" 
-          : isDarkMode 
-            ? "bg-[oklch(0.10_0.006_25)] border-[oklch(0.22_0.006_25)]" 
-            : "bg-white/95 backdrop-blur-sm border-[oklch(0.91_0.003_60)]"
-      )}
-      style={{
-        position: 'sticky',
-        top: 0,
-        zIndex: 10000,
-        pointerEvents: 'auto',
-        display: 'grid',
-        gridTemplateColumns: '1fr auto 1fr',
-        boxShadow: isDarkMode || isCinematic
-          ? '0 1px 0 oklch(1 1 1 / 0.04), 0 2px 8px oklch(0 0 0 / 0.3)'
-          : '0 1px 0 oklch(0 0 0 / 0.04), 0 2px 8px oklch(0 0 0 / 0.04)',
-        gap: '1rem',
-      }}
-    >
-      {/* Left section: Logo and breadcrumb */}
-      <div className="flex items-center gap-4 min-w-0">
-        {/* Logo - Using official DojoFlow branding */}
-        <Link 
-          to="/kai" 
-          className="flex items-center gap-2 overflow-visible flex-shrink-0"
-          style={{ display: 'flex', alignItems: 'center', height: '36px' }}
-        >
-          <BrandLogo size="md" />
-        </Link>
-        
-        <div className={cn("h-6 w-px flex-shrink-0", isDarkMode ? "bg-white/10" : "bg-gray-200")} />
-        
-        {/* Navigation with proper react-router-dom Link */}
-        <nav className="flex items-center gap-1 min-w-0">
-          <Link 
-            to="/kai" 
-            className={cn(
-              "px-3 py-1.5 rounded-lg text-sm transition-colors cursor-pointer flex-shrink-0",
-              isCinematic
-                ? "text-white hover:text-white hover:bg-white/10"
-                : isDarkMode 
-                ? "text-white/60 hover:text-white hover:bg-white/5" 
-                : "text-gray-500 hover:text-gray-900 hover:bg-gray-100"
-            )}
-          >
-            Dashboard
-          </Link>
-          <span className={cn("text-sm font-medium truncate", isCinematic ? "text-white" : isDarkMode ? "text-white" : "text-gray-900")}></span>
-        </nav>
-      </div>
-      
-      {/* Center section: Kai Version Chip */}
-      <div className="flex items-center justify-center">
-        <KaiVersionChip />
-      </div>
-      
-      {/* Right section: Controls and user menu */}
-      <div className="flex items-center gap-2 justify-end">
-        <Button 
-          variant="ghost" 
-          size="sm" 
-          className={cn("gap-2", creditColor || (isCinematic ? "text-white hover:text-white" : isDarkMode ? "text-white/60 hover:text-white" : "text-gray-600 hover:text-gray-900"))} 
-          title="View credit balance"
-          onClick={() => openSettings({ initialTab: 'account' })}
-        >
-          <Coins className="h-4 w-4" />
-          <span className="font-semibold">{displayCredits.toLocaleString()}</span>
-          <span className="text-xs opacity-70">Credits</span>
-        </Button>
-        
-        <div className={cn(
-          "flex items-center rounded-full border p-0.5 gap-0.5",
-          isCinematic ? "bg-white/8 border-white/12" 
-          : isDarkMode ? "bg-white/5 border-white/8" 
-          : "bg-gray-100/80 border-gray-200/80"
-        )}>
-          <Button 
-            variant="ghost" 
-            size="sm" 
-            className={cn(
-              "h-6 px-2.5 rounded-full text-xs font-medium transition-all duration-150",
-              theme === 'light'
-                ? "bg-white shadow-sm text-gray-900 hover:bg-white"
-                : isDarkMode ? "text-white/50 hover:text-white hover:bg-white/8" : "text-gray-500 hover:text-gray-700 hover:bg-gray-200/60"
-            )} 
-            onClick={() => setTheme('light')}
-          >
-            <Sun className="h-3 w-3 mr-1" />Light
-          </Button>
-          <Button 
-            variant="ghost" 
-            size="sm" 
-            className={cn(
-              "h-6 px-2.5 rounded-full text-xs font-medium transition-all duration-150",
-              theme === 'dark'
-                ? isCinematic ? "bg-white/20 text-white" : "bg-white/12 text-white shadow-sm"
-                : isDarkMode ? "text-white/50 hover:text-white hover:bg-white/8" : "text-gray-500 hover:text-gray-700 hover:bg-gray-200/60"
-            )} 
-            onClick={() => setTheme('dark')}
-          >
-            <Moon className="h-3 w-3 mr-1" />Night
-          </Button>
-          <Button 
-            variant="ghost" 
-            size="sm" 
-            className={cn(
-              "h-6 px-2.5 rounded-full text-xs font-medium transition-all duration-150",
-              theme === 'cinematic'
-                ? "bg-white/20 text-white shadow-sm"
-                : isDarkMode ? "text-white/50 hover:text-white hover:bg-white/8" : "text-gray-500 hover:text-gray-700 hover:bg-gray-200/60"
-            )} 
-            onClick={() => setTheme('cinematic')}
-          >
-            <Clapperboard className="h-3 w-3 mr-1" />Cinema
-          </Button>
-        </div>
-        
-        {/* Cinematic Environment Selector Button */}
-        {isCinematic && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="gap-2 text-white hover:text-white hover:bg-white/10"
-            onClick={() => openEnvironmentModal()}
-            title="Change cinematic background"
-          >
-            <Palette className="h-4 w-4" />Backdrop
-          </Button>
-        )}
-        
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="gap-2">
-              <Avatar className="h-7 w-7">
-                <AvatarImage src={user?.photoUrl} />
-                <AvatarFallback className={cn("text-xs", isDarkMode ? "bg-white/10 text-white" : "bg-gray-100 text-gray-600")}>
-                  {authLoading ? '' : (user?.name ? getInitials(user.name) : '')}
-                </AvatarFallback>
-              </Avatar>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
-            <DropdownMenuItem onSelect={handleOpenProfile} onMouseDown={(e) => { e.preventDefault(); handleOpenProfile(); }}><User className="h-4 w-4 mr-2" />Profile</DropdownMenuItem>
-            <DropdownMenuItem onSelect={handleOpenSettings} onMouseDown={(e) => { e.preventDefault(); handleOpenSettings(); }}><Settings className="h-4 w-4 mr-2" />Settings</DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => logout()} className="text-red-500">
-              <LogOut className="h-4 w-4 mr-2" />Sign Out
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        <SettingsPortalModal />
-        
-      </div>
-    </header>
-  )
+import { destinations,today } from './DestinationFinder'
+import { trpc } from '@/lib/trpc'
+import { toast } from 'sonner'
+const SettingsPortalModal=lazy(()=>import('./modals/SettingsPortalModal'))
+export default function CommandHeader({find,title}:{find?:()=>void;title?:string;isDarkMode?:boolean;stats?:unknown}){
+ const {theme,setTheme}=useTheme(),{openModal}=useEnvironment(),{settingsOpen,openSettings}=useModal()
+ const {user,logout}=useAuth(),{toggleFocusMode}=useFocusMode(),{pathname}=useLocation()
+ const {data:balance}=trpc.credits.getBalance.useQuery(undefined,{enabled:!!user?.activeOrgId,staleTime:60000,retry:false})
+ const label=destinations.find(d=>d.href===pathname)?.name??(pathname.startsWith('/students/')?'Student profile':title)
+ const image=user?.photoUrlSmall||user?.photoUrl
+ return <><header className="df-top">
+   <Link aria-label="DojoFlow today" to={today}><BrandLogo size="sm"/></Link>
+   {label&&pathname!=="/floor-plans"&&<strong className="df-section">{label}</strong>}
+   {pathname!==today&&<Link className="df-home" to={today}><House size={16}/> Today</Link>}
+   <div className="df-top-space"/>
+   {find&&<button type="button" className="df-launch" onClick={find} aria-label="Search and quick actions"><Search size={16}/><span>Search</span><kbd>{/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl'} K</kbd></button>}
+   <div className="df-top-space"/>
+   {["owner","admin"].includes(user?.organizationRole||"")&&balance?.creditsRemaining!=null&&<Link className="df-coins" to="/billing/credits" title="Credit history"><Coins size={16}/>{Number(balance.creditsRemaining).toLocaleString()} <span>credits</span></Link>}
+   <div className="df-mode" aria-label="Appearance" role="group">
+    {([['light','Light',Sun],['dark','Night',Moon],['cinematic','Cinema',Clapperboard]] as const).map(([id,name,Icon])=>
+     <button type="button" key={id} title={name} aria-label={name} aria-pressed={theme===id} onClick={()=>setTheme(id)}><Icon size={15}/><span>{name}</span></button>)}
+   </div>
+   {theme==='cinematic'&&<button className="df-backdrop" onClick={()=>openModal()} title="Change backdrop" aria-label="Change backdrop"><Palette size={18}/></button>}
+   <button className="df-expand" onClick={toggleFocusMode} title="Enter focus mode" aria-label="Enter focus mode"><Maximize size={17}/></button>
+   <DropdownMenu><DropdownMenuTrigger asChild><button className="df-profile" aria-label="Account and settings">
+     {image?<img src={image} alt=""/>:<b>{user?.name?.split(' ').map((n:string)=>n[0]).slice(0,2).join('')||<User size={15}/>}</b>}<ChevronDown size={13}/>
+   </button></DropdownMenuTrigger>
+   <DropdownMenuContent align="end" className="df-account w-60">
+     <div className="px-2 py-2 truncate"><strong>{user?.name||'Account'}</strong><div className="text-xs opacity-75">{user?.email}</div></div>
+     <DropdownMenuSeparator/>
+     <DropdownMenuItem asChild><Link to={today}><House/> Today</Link></DropdownMenuItem>
+     <DropdownMenuItem onSelect={()=>openSettings('profile')}><User/> My profile</DropdownMenuItem>
+     <DropdownMenuItem onSelect={()=>openSettings(['owner','admin'].includes(user?.organizationRole||'')?'school':'profile')}><Settings/> Settings</DropdownMenuItem>
+     <DropdownMenuItem asChild><Link to="/security"><User/> Account access</Link></DropdownMenuItem>
+     <DropdownMenuItem asChild><Link to="/select-organization"><Building2/> Switch school</Link></DropdownMenuItem>
+     {theme==='cinematic'&&<DropdownMenuItem onSelect={()=>openModal()}><Palette/> Backdrop</DropdownMenuItem>}
+     <DropdownMenuItem onSelect={toggleFocusMode}><Maximize/> Focus mode</DropdownMenuItem>
+     <DropdownMenuSeparator/>
+     <DropdownMenuItem onSelect={async()=>{try{await logout();window.location.replace('/owner')}catch{toast.error('Sign out failed. Please retry.')}}}><LogOut/> Sign out</DropdownMenuItem>
+   </DropdownMenuContent></DropdownMenu>
+ </header>{settingsOpen&&<Suspense fallback={<div role="status">Opening settings…</div>}><SettingsPortalModal/></Suspense>}</>
 }

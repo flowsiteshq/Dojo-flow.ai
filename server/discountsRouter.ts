@@ -1,12 +1,13 @@
 import { z } from "zod";
-import { publicProcedure, protectedProcedure, router } from "./_core/trpc.js";
+import { router } from "./_core/trpc.js";
+import { platformCatalogProcedure } from "./commerceAccess";
 import { getDb } from "./db.js";
 import { discounts } from "../drizzle/schema.js";
 import { eq } from "drizzle-orm";
 
 export const discountsRouter = router({
   // Get all discounts
-  getAll: publicProcedure.query(async () => {
+  getAll: platformCatalogProcedure.query(async () => {
     const db = await getDb();
     if (!db) throw new Error("Database not available");
     
@@ -19,7 +20,7 @@ export const discountsRouter = router({
   }),
   
   // Get single discount by ID
-  getById: publicProcedure
+  getById: platformCatalogProcedure
     .input(z.object({ id: z.number() }))
     .query(async ({ input }) => {
       const db = await getDb();
@@ -35,7 +36,7 @@ export const discountsRouter = router({
     }),
   
   // Create new discount
-  create: protectedProcedure
+  create: platformCatalogProcedure
     .input(z.object({
       name: z.string(),
       description: z.string().optional(),
@@ -59,7 +60,7 @@ export const discountsRouter = router({
     }),
   
   // Update discount
-  update: protectedProcedure
+  update: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().optional(),
@@ -90,7 +91,7 @@ export const discountsRouter = router({
     }),
   
   // Delete (soft delete) discount
-  delete: protectedProcedure
+  delete: platformCatalogProcedure
     .input(z.object({ id: z.number() }))
     .mutation(async ({ input }) => {
       const db = await getDb();

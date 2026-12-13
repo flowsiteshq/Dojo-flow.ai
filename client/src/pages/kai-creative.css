@@ -1,0 +1,297 @@
+.kc {
+  --paper: #fff;
+  --ink: #1e2025;
+  --dim: #646973;
+  --edge: #e3e1df;
+  --fill: #f5f4f2;
+  --chosen: #a81721;
+  --tint: #ffebea;
+  min-height: 100%;
+  background: var(--fill);
+  color: var(--ink);
+  padding: clamp(16px, 3vw, 44px) clamp(12px, 4vw, 64px) 130px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  color-scheme: light;
+}
+.kc:not([data-theme="light"]) {
+  --paper: #1c1e22;
+  --ink: #fafafa;
+  --dim: #b8bdc7;
+  --edge: #393b42;
+  --fill: #121316;
+  --chosen: #ffa8a9;
+  --tint: #482429;
+  color-scheme: dark;
+}
+.kc[data-theme="cinematic"] {
+  --paper: #241e1c;
+  --edge: #433834;
+  --fill: #151312;
+  --dim: #c4b6af;
+}
+.kc-wrap {
+  max-width: 1260px;
+  margin: auto;
+}
+.kc-wrap > header,
+.kc-actions,
+.kc nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.kc-wrap > header {
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 24px;
+}
+.kc h1 {
+  font-size: clamp(30px, 3.25vw, 42px);
+  letter-spacing: -0.045em;
+  line-height: 1.12;
+  color: var(--ink);
+  margin: 0;
+}
+.kc :is(section, fieldset) h2 {
+  font-size: 21px;
+  line-height: 1.25;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  margin-right: auto;
+}
+.kc nav {
+  border-radius: 15px;
+  background: var(--paper);
+  padding: 5px;
+  gap: 3px;
+  border: 1px solid var(--edge);
+}
+.kc :is(nav, fieldset, section) button {
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: var(--ink);
+  border-radius: 11px;
+  font-size: 14px;
+  font-weight: 620;
+  padding: 10px 14px;
+  min-height: 42px;
+  cursor: pointer;
+}
+.kc nav button {
+  border-color: transparent;
+}
+.kc :is(nav, fieldset, section) button:is(:hover, [aria-pressed="true"]) {
+  background: var(--tint);
+  color: var(--chosen);
+}
+.kc :is(nav, fieldset, section) button.kc-main {
+  background: linear-gradient(#cb2b35, #ab1621);
+  color: white;
+  border-color: #ae1621;
+}
+.kc :is(nav, fieldset, section) button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.kc :is(input, button, textarea, select):focus-visible {
+  outline: 3px solid var(--chosen);
+  outline-offset: 2px;
+}
+.kc-grid {
+  display: grid;
+  grid-template-columns: minmax(330px, 0.78fr) minmax(0, 1.5fr);
+  gap: 22px;
+  align-items: start;
+}
+.kc section,
+.kc fieldset,
+.kc article {
+  padding: clamp(16px, 2vw, 26px);
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 21px;
+  box-shadow: 0 6px 20px #00000004;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 17px;
+  min-width: 0;
+}
+.kc fieldset label {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+}
+.kc fieldset :is(input:not([type="range"]), select, textarea) {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--edge);
+  border-radius: 11px;
+  background: var(--paper);
+  padding: 10px 12px;
+  font-size: 15px;
+  font-weight: 430;
+  color: var(--ink);
+  min-height: 44px;
+}
+.kc fieldset input[type="file"] {
+  padding: 6px;
+  font-size: 13px;
+}
+.kc fieldset input::file-selector-button {
+  background: var(--tint);
+  color: var(--chosen);
+  padding: 7px 11px;
+  border-radius: 7px;
+  margin-right: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.kc input[type="range"] {
+  accent-color: #c82330;
+  width: 100%;
+  min-height: 24px;
+}
+.kc-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.kc-stage {
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(var(--edge) 1px, transparent 1px) 0 0/13px 13px,
+    var(--fill);
+  border: 1px solid var(--edge);
+  padding: clamp(18px, 2vw, 32px);
+  border-radius: 15px;
+  color: var(--dim);
+  min-height: clamp(290px, 53vh, 580px);
+}
+.kc canvas {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 56vh;
+  box-shadow: 0 9px 26px #130d0933;
+}
+.kc :is(fieldset, section) p,
+.kc-actions {
+  font-size: 14px;
+  color: var(--dim);
+}
+.kc :is(section, fieldset) p[role] {
+  background: var(--fill);
+  border-radius: 10px;
+  padding: 12px;
+}
+.kc :is(section, fieldset) p[role="alert"] {
+  color: var(--chosen);
+  background: var(--tint);
+}
+.kc-actions {
+  justify-content: space-between;
+}
+.kc-library {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 16px;
+}
+.kc article {
+  padding: 14px;
+  gap: 12px;
+}
+.kc article img {
+  width: 100%;
+  max-height: 55vh;
+  object-fit: contain;
+  background: var(--fill);
+  border-radius: 12px;
+}
+.kc-library article img {
+  height: 255px;
+}
+.kc article .kc-actions button {
+  padding: 9px 11px;
+}
+.kc-brand {
+  max-width: 760px;
+  margin: auto;
+  background: #15151b;
+  color: white;
+  border-radius: 19px;
+  padding: 18px;
+}
+@media (max-width: 870px) {
+  .kc-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kc nav {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .kc nav button {
+    padding: 9px 2px;
+    flex-direction: column;
+    font-size: 12px;
+  }
+  .kc-stage {
+    min-height: 250px;
+  }
+  .kc fieldset :is(input:not([type="range"]), select, textarea) {
+    font-size: 16px;
+  }
+  .kc section > .kc-actions > button {
+    flex: auto;
+  }
+  .kc canvas {
+    max-height: 47vh;
+  }
+}
+.kc .kc-upload {
+  position: relative;
+  cursor: pointer;
+}
+.kc .kc-upload input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
+}
+.kc-upload span {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 12px;
+  border: 1px dashed var(--edge);
+  border-radius: 11px;
+  color: var(--chosen);
+  background: var(--fill);
+}
+.kc-upload:focus-within span,
+.kc-upload:hover span {
+  border-color: var(--chosen);
+}
+@media (max-width: 870px) {
+  .kc-design section {
+    grid-row: 1;
+  }
+  .kc-design canvas {
+    max-height: 36vh;
+  }
+  .kc-design .kc-stage {
+    min-height: 195px;
+  }
+}

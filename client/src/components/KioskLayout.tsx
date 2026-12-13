@@ -1,13 +1,16 @@
-import { ReactNode, useState, useEffect } from 'react';
-import { useParams } from 'react-router-dom';
-import KioskScreensaver from './KioskScreensaver';
-import { KioskConfig } from '../../../shared/kioskConfig';
-import { getPresetById, resolvePresetImageUrl } from '../../../shared/kioskBackgroundPresets';
+import { ReactNode, useState, useEffect } from "react";
+import { useParams } from "react-router-dom";
+import KioskScreensaver from "./KioskScreensaver";
+import { KioskConfig } from "../../../shared/kioskConfig";
+import {
+  getPresetById,
+  resolvePresetImageUrl,
+} from "../../../shared/kioskBackgroundPresets";
 import {
   getEnvironmentById,
   getAtmosphereFilter,
   getAtmosphereOverlayColor,
-} from '@shared/kioskEnvironments';
+} from "@shared/kioskEnvironments";
 
 interface KioskLayoutProps {
   children: ReactNode;
@@ -17,12 +20,12 @@ interface KioskLayoutProps {
 
 /**
  * KioskLayout - Isolated container for kiosk routes with proper background layering
- * 
+ *
  * Layer Structure (from back to front):
  * 1. Background Layer - Image/color with blur applied ONLY to this layer
  * 2. Dim Overlay Layer - Semi-transparent overlay (no blur)
  * 3. Content Layer - Sharp UI, cards, buttons, text (z-10, no blur)
- * 
+ *
  * This ensures:
  * - Blur only affects the background image
  * - Dim only darkens the background
@@ -60,19 +63,25 @@ export default function KioskLayout({
     };
 
     // Listen for user interactions
-    window.addEventListener('click', handleUserInteraction, { passive: true });
-    window.addEventListener('touchstart', handleUserInteraction, { passive: true });
-    window.addEventListener('keypress', handleUserInteraction, { passive: true });
-    window.addEventListener('mousemove', handleUserInteraction, { passive: true });
+    window.addEventListener("click", handleUserInteraction, { passive: true });
+    window.addEventListener("touchstart", handleUserInteraction, {
+      passive: true,
+    });
+    window.addEventListener("keypress", handleUserInteraction, {
+      passive: true,
+    });
+    window.addEventListener("mousemove", handleUserInteraction, {
+      passive: true,
+    });
 
     // Initialize timer
     resetIdleTimer();
 
     return () => {
-      window.removeEventListener('click', handleUserInteraction);
-      window.removeEventListener('touchstart', handleUserInteraction);
-      window.removeEventListener('keypress', handleUserInteraction);
-      window.removeEventListener('mousemove', handleUserInteraction);
+      window.removeEventListener("click", handleUserInteraction);
+      window.removeEventListener("touchstart", handleUserInteraction);
+      window.removeEventListener("keypress", handleUserInteraction);
+      window.removeEventListener("mousemove", handleUserInteraction);
 
       if (currentTimer) {
         clearTimeout(currentTimer);
@@ -81,12 +90,18 @@ export default function KioskLayout({
   }, [IDLE_TIMEOUT]);
 
   // Get background image and settings
-  const getBackgroundImage = (): { url: string | null; blur: number; dim: number; fit: string; overlayColor?: string } => {
-    const settings = config?.background || {};
-    const type = settings.type || 'color';
-    const blur = settings.blur || 0;
-    const dim = settings.dim || 0;
-    const fit = settings.fit || 'cover';
+  const getBackgroundImage = (): {
+    url: string | null;
+    blur: number;
+    dim: number;
+    fit: string;
+    overlayColor?: string;
+  } => {
+    const settings = config?.background;
+    const type = settings?.type || "color";
+    const blur = settings?.blur || 0;
+    const dim = settings?.dim || 0;
+    const fit = settings?.fit || "cover";
 
     // Priority 1: Environment from environment system
     if (config?.environmentId) {
@@ -94,7 +109,7 @@ export default function KioskLayout({
       if (environment) {
         const atmosphere = environment.atmosphere;
         const overlayColor = getAtmosphereOverlayColor(atmosphere);
-        console.log('[KioskLayout] Environment background:', {
+        console.log("[KioskLayout] Environment background:", {
           environmentId: config.environmentId,
           environmentName: environment.name,
           backgroundUrl: environment.backgroundImageUrl,
@@ -112,15 +127,15 @@ export default function KioskLayout({
     }
 
     // Priority 2: Preset from new presets system
-    if (type === 'preset' && settings.presetKey) {
-      const preset = getPresetById(settings.presetKey);
+    if (type === "preset" && settings?.presetKey) {
+      const preset = getPresetById(settings?.presetKey);
       if (preset) {
         const resolvedUrl = resolvePresetImageUrl(preset);
         if (resolvedUrl) {
-          const presetBlur = blur !== undefined ? blur : (preset.blur || 0);
-          const presetDim = dim !== undefined ? dim : (preset.dim || 0);
-          console.log('[KioskLayout] Preset background:', {
-            presetId: settings.presetKey,
+          const presetBlur = blur !== undefined ? blur : preset.blur || 0;
+          const presetDim = dim !== undefined ? dim : preset.dim || 0;
+          console.log("[KioskLayout] Preset background:", {
+            presetId: settings?.presetKey,
             presetName: preset.name,
             resolvedUrl,
             blur: presetBlur,
@@ -135,13 +150,18 @@ export default function KioskLayout({
           };
         }
       }
-      console.warn('[KioskLayout] Preset not found:', settings.presetKey);
+      console.warn("[KioskLayout] Preset not found:", settings?.presetKey);
     }
 
     // Priority 3: Custom image
-    if (type === 'custom' && settings.customUrl && typeof settings.customUrl === 'string' && settings.customUrl.trim()) {
+    if (
+      type === "custom" &&
+      settings?.customUrl &&
+      typeof settings?.customUrl === "string" &&
+      settings?.customUrl.trim()
+    ) {
       return {
-        url: settings.customUrl,
+        url: settings?.customUrl,
         blur: blur,
         dim: dim,
         fit: fit,
@@ -160,20 +180,26 @@ export default function KioskLayout({
 
   // Get background color
   const getBackgroundColor = (): string => {
-    const settings = config?.background || {};
-    const type = settings.type || 'color';
+    const settings = config?.background;
+    const type = settings?.type || "color";
 
-    if (type === 'color') {
-      return settings.color || '#ffffff';
+    if (type === "color" || type === "solid") {
+      return settings?.color || "#ffffff";
     }
 
     // Default white for image backgrounds
-    return '#ffffff';
+    return "#ffffff";
   };
 
   // If idle, show screensaver (disabled in studio preview mode)
   if (isIdle && !isStudioPreview && config?.screensaver?.enabled) {
-    return <KioskScreensaver onReturn={() => setIsIdle(false)} message={config?.screensaver?.message} showLogo={config?.screensaver?.showLogo} />;
+    return (
+      <KioskScreensaver
+        onReturn={() => setIsIdle(false)}
+        message={config?.screensaver?.message}
+        showLogo={config?.screensaver?.showLogo}
+      />
+    );
   }
 
   const backgroundInfo = getBackgroundImage();
@@ -181,16 +207,19 @@ export default function KioskLayout({
   const hasImage = backgroundInfo.url !== null;
 
   return (
-    <div className="kiosk-root relative min-h-screen w-full overflow-hidden" style={{ backgroundColor }}>
+    <div
+      className="kiosk-root relative min-h-screen w-full overflow-hidden"
+      style={{ backgroundColor }}
+    >
       {/* LAYER 1: Background Image with Blur (z-0) */}
       {hasImage && (
         <div
           className="absolute inset-0 z-0"
           style={{
-            backgroundImage: `url(${backgroundInfo.url})`,
+            backgroundImage: `url("${backgroundInfo.url}"), url("/environments/imperial-dojo.webp")`,
             backgroundSize: backgroundInfo.fit,
-            backgroundPosition: 'center',
-            backgroundAttachment: 'fixed',
+            backgroundPosition: "center",
+            backgroundAttachment: "fixed",
             filter: `blur(${backgroundInfo.blur}px)`,
           }}
         />
@@ -201,7 +230,9 @@ export default function KioskLayout({
         <div
           className="absolute inset-0 z-1 pointer-events-none"
           style={{
-            backgroundColor: backgroundInfo.overlayColor || `rgba(0, 0, 0, ${backgroundInfo.dim / 100})`,
+            backgroundColor:
+              backgroundInfo.overlayColor ||
+              `rgba(0, 0, 0, ${backgroundInfo.dim / 100})`,
           }}
         />
       )}
@@ -212,14 +243,7 @@ export default function KioskLayout({
       )}
 
       {/* LAYER 4: Content (z-10) - Sharp, no blur, interactive */}
-      <div className="relative z-10 w-full h-full">
-        {children}
-      </div>
-
-      {/* Kiosk mode indicator (bottom right, subtle) */}
-      <div className="absolute bottom-4 right-4 z-20 text-white/30 text-xs font-medium tracking-wide">
-        Kiosk Mode • {locationSlug || 'main'}
-      </div>
+      <div className="relative z-10 w-full h-full">{children}</div>
     </div>
   );
 }

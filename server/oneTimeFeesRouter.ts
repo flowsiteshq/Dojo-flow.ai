@@ -1,12 +1,13 @@
 import { z } from "zod";
-import { publicProcedure, protectedProcedure, router } from "./_core/trpc.js";
+import { router } from "./_core/trpc.js";
+import { platformCatalogProcedure } from "./commerceAccess";
 import { getDb } from "./db.js";
 import { oneTimeFees } from "../drizzle/schema.js";
 import { eq } from "drizzle-orm";
 
 export const oneTimeFeesRouter = router({
   // Get all fees
-  getAll: publicProcedure.query(async () => {
+  getAll: platformCatalogProcedure.query(async () => {
     const db = await getDb();
     if (!db) throw new Error("Database not available");
     
@@ -19,7 +20,7 @@ export const oneTimeFeesRouter = router({
   }),
   
   // Get single fee by ID
-  getById: publicProcedure
+  getById: platformCatalogProcedure
     .input(z.object({ id: z.number() }))
     .query(async ({ input }) => {
       const db = await getDb();
@@ -35,7 +36,7 @@ export const oneTimeFeesRouter = router({
     }),
   
   // Create new fee
-  create: protectedProcedure
+  create: platformCatalogProcedure
     .input(z.object({
       name: z.string(),
       description: z.string().optional(),
@@ -55,7 +56,7 @@ export const oneTimeFeesRouter = router({
     }),
   
   // Update fee
-  update: protectedProcedure
+  update: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().optional(),
@@ -82,7 +83,7 @@ export const oneTimeFeesRouter = router({
     }),
   
   // Delete (soft delete) fee
-  delete: protectedProcedure
+  delete: platformCatalogProcedure
     .input(z.object({ id: z.number() }))
     .mutation(async ({ input }) => {
       const db = await getDb();

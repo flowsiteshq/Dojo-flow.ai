@@ -1,3 +1,4 @@
+import { useTheme } from "@/contexts/ThemeContext";
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Package, Plus, User, Users, Edit, Bell, LayoutGrid, List, Upload, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import BulkAssignDialog from "@/components/BulkAssignDialog";
+import { QueryState, WorkspaceSearch } from "./SchoolWorkspace";
 import { ReorderSuggestions } from "@/components/ReorderSuggestions";
 
 import { toast } from "sonner";
@@ -40,6 +42,7 @@ import {
 const SIZE_OPTIONS = ["XS", "S", "M", "L", "XL", "XXL", "XXXL"];
 
 export default function MerchandiseManagementContent() {
+  const {theme}=useTheme();
   const utils = trpc.useUtils();
   const navigate = useNavigate();
 
@@ -74,7 +77,7 @@ export default function MerchandiseManagementContent() {
   const [showStockDialog, setShowStockDialog] = useState(false);
   
   // State for view mode (list or card)
-  const [viewMode, setViewMode] = useState<"list" | "card">("list");
+  const [viewMode, setViewMode] = useState<"list" | "card">("card");
   const [stockAdjustment, setStockAdjustment] = useState({
     itemId: 0,
     itemName: "",
@@ -85,14 +88,24 @@ export default function MerchandiseManagementContent() {
   });
 
   // Queries
-  const { data: items, isLoading: itemsLoading } = trpc.merchandise.getItems.useQuery();
-  const { data: students } = trpc.students.getAll.useQuery();
+  const [search,setSearch]=useState("");
+  const auth=trpc.auth.me.useQuery();
+  const role=auth.data?.organizationRole;
+  const manager=role==="owner"||role==="admin";
+  const assign=!!role&&role!=="read_only";
+  const upload=trpc.upload.uploadAttachment.useMutation();
+  const catalog=trpc.merchandise.getItems.useQuery();
+  const itemsLoading=catalog.isLoading;
+  const items=catalog.data?.filter(i=>[i.name,i.type,i.description].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
+  const studentsQuery=trpc.students.list.useQuery(undefined,{enabled:showAttachDialog});
+  const students=studentsQuery.data;
 
   // Mutations
   const createItem = trpc.merchandise.createItem.useMutation({
     onSuccess: () => {
       toast.success("Merchandise item created successfully");
       utils.merchandise.getItems.invalidate();
+      setSearch("");
       setShowCreateDialog(false);
       setNewItem({
         name: "",
@@ -116,6 +129,7 @@ export default function MerchandiseManagementContent() {
     onSuccess: () => {
       toast.success("Item attached to student successfully");
       utils.merchandise.getPendingFulfillments.invalidate();
+      utils.merchandise.getStatistics.invalidate();
       setShowAttachDialog(false);
       setAttachData({
         studentId: "",
@@ -137,6 +151,7 @@ export default function MerchandiseManagementContent() {
       toast.success(`Stock updated successfully (${sign}${diff} items)`);
       utils.merchandise.getItems.invalidate();
       utils.merchandise.getInventoryStatus.invalidate();
+      utils.merchandise.getReorderSuggestions.invalidate();
       setShowStockDialog(false);
     },
     onError: (error) => {
@@ -147,6 +162,7 @@ export default function MerchandiseManagementContent() {
   const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      if(!/^image\/(jpeg|png)$/.test(file.type)||file.size>5242880){toast.error("Choose a JPEG or PNG image up to 5 MB.");return;}
       setImageFile(file);
       const reader = new FileReader();
       reader.onloadend = () => {
@@ -157,23 +173,16 @@ export default function MerchandiseManagementContent() {
   };
 
   const handleCreateItem = async () => {
+    if (!newItem.name.trim()||newItem.defaultPrice<0||(newItem.stockQuantity??0)<0||(newItem.lowStockThreshold??0)<0){toast.error("Check the name, price and stock quantities.");return;}
     let imageUrl = newItem.imageUrl;
     
     // Upload image if file is selected
     if (imageFile) {
       setIsUploading(true);
       try {
-        const formData = new FormData();
-        formData.append('file', imageFile);
-        
-        const response = await fetch('/api/upload-merchandise-image', {
-          method: 'POST',
-          body: formData,
-        });
-        
-        if (!response.ok) throw new Error('Failed to upload image');
-        const data = await response.json();
-        imageUrl = data.url;
+        const data=await upload.mutateAsync({fileName:imageFile.name,fileData:imagePreview,fileSize:imageFile.size,fileType:imageFile.type,context:"general"});
+        if(!data.url||data.url.length>500)throw new Error("Image unavailable.");
+        imageUrl=data.url;
       } catch (error) {
         toast.error('Failed to upload image');
         setIsUploading(false);
@@ -185,7 +194,7 @@ export default function MerchandiseManagementContent() {
     createItem.mutate({
       name: newItem.name,
       type: newItem.type,
-      defaultPrice: newItem.defaultPrice * 100, // Convert to cents
+      defaultPrice: Math.round(newItem.defaultPrice * 100), // Convert to cents
       requiresSize: newItem.requiresSize,
       sizeOptions: newItem.requiresSize ? SIZE_OPTIONS : undefined,
       description: newItem.description,
@@ -196,7 +205,7 @@ export default function MerchandiseManagementContent() {
   };
 
   const handleAttachItem = () => {
-    const selectedItem = items?.find(i => i.id === parseInt(attachData.itemId));
+    const selectedItem = catalog.data?.find(i => i.id === parseInt(attachData.itemId));
     if (selectedItem?.requiresSize && !attachData.size) {
       toast.error("Please select a size for this item");
       return;
@@ -206,7 +215,7 @@ export default function MerchandiseManagementContent() {
       studentId: parseInt(attachData.studentId),
       itemId: parseInt(attachData.itemId),
       size: attachData.size || undefined,
-      pricePaid: attachData.pricePaid * 100, // Convert to cents
+      pricePaid: Math.round(attachData.pricePaid * 100), // Convert to cents
       notes: attachData.notes || undefined,
     });
   };
@@ -232,29 +241,23 @@ export default function MerchandiseManagementContent() {
     updateStock.mutate({
       itemId: stockAdjustment.itemId,
       newQuantity: stockAdjustment.newQuantity,
+      previousQuantity:stockAdjustment.currentStock,
       adjustmentReason: stockAdjustment.adjustmentReason,
       notes: stockAdjustment.notes || undefined,
     });
   };
 
+  if(catalog.isError||auth.isError)return <QueryState error retry={()=>{void catalog.refetch();void auth.refetch()}}/>;
   return (
     <div className="space-y-6">
-        {/* Reorder Suggestions Section */}
-        <ReorderSuggestions />
-
-        <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Merchandise Management</h1>
-          <p className="text-muted-foreground mt-1">
-            Create merchandise items and assign them to students
-          </p>
-        </div>
-        <div className="flex gap-2">
+        <div className="school-toolbar">
+        <WorkspaceSearch label="Search your inventory" value={search} onChange={setSearch}/>
+        <div className="school-line">
           <div className="flex gap-1 border rounded-md">
             <Button
               variant={viewMode === "list" ? "default" : "ghost"}
               size="sm"
-              onClick={() => setViewMode("list")}
+              aria-label="List view" onClick={() => setViewMode("list")}
               className="rounded-r-none"
             >
               <List className="w-4 h-4" />
@@ -262,7 +265,7 @@ export default function MerchandiseManagementContent() {
             <Button
               variant={viewMode === "card" ? "default" : "ghost"}
               size="sm"
-              onClick={() => setViewMode("card")}
+              aria-label="Card view" onClick={() => setViewMode("card")}
               className="rounded-l-none"
             >
               <LayoutGrid className="w-4 h-4" />
@@ -270,21 +273,21 @@ export default function MerchandiseManagementContent() {
           </div>
           <Button variant="outline" onClick={() => navigate("/operations/merchandise/alert-settings")}>
             <Bell className="w-4 h-4 mr-2" />
-            Alert Settings
+            Stock watch
           </Button>
-          <Button variant="outline" onClick={() => setShowBulkAssignDialog(true)}>
+          <Button variant="outline" disabled={!assign||!catalog.data?.length} onClick={() => setShowBulkAssignDialog(true)}>
             <Users className="w-4 h-4 mr-2" />
             Bulk Assign
           </Button>
 
           <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
             <DialogTrigger asChild>
-              <Button>
+              <Button disabled={!manager}>
                 <Plus className="w-4 h-4 mr-2" />
                 Create Item
               </Button>
             </DialogTrigger>
-            <DialogContent>
+            <DialogContent data-school-theme={theme} className="school-dialog">
               <DialogHeader>
                 <DialogTitle>Create Merchandise Item</DialogTitle>
                 <DialogDescription>
@@ -363,7 +366,7 @@ export default function MerchandiseManagementContent() {
                       <Input
                         id="image"
                         type="file"
-                        accept="image/*"
+                        accept="image/jpeg,image/png"
                         onChange={handleImageSelect}
                         className="hidden"
                       />
@@ -396,7 +399,7 @@ export default function MerchandiseManagementContent() {
                     id="stockQuantity"
                     type="number"
                     min="0"
-                    placeholder="Leave empty for unlimited"
+                    placeholder="Leave empty for untracked"
                     value={newItem.stockQuantity ?? ""}
                     onChange={(e) => setNewItem({ ...newItem, stockQuantity: e.target.value ? parseInt(e.target.value) : undefined })}
                   />
@@ -417,7 +420,7 @@ export default function MerchandiseManagementContent() {
                 <Button variant="outline" onClick={() => setShowCreateDialog(false)}>
                   Cancel
                 </Button>
-                <Button onClick={handleCreateItem} disabled={!newItem.name || createItem.isPending || isUploading}>
+                <Button onClick={handleCreateItem} disabled={!newItem.name.trim() || createItem.isPending || isUploading || (!!imageFile&&!imagePreview)}>
                   {isUploading ? "Uploading..." : createItem.isPending ? "Creating..." : "Create Item"}
                 </Button>
               </DialogFooter>
@@ -426,12 +429,12 @@ export default function MerchandiseManagementContent() {
 
           <Dialog open={showAttachDialog} onOpenChange={setShowAttachDialog}>
             <DialogTrigger asChild>
-              <Button variant="outline">
+              <Button variant="outline" disabled={!assign||!catalog.data?.length}>
                 <User className="w-4 h-4 mr-2" />
                 Assign to Student
               </Button>
             </DialogTrigger>
-            <DialogContent>
+            <DialogContent data-school-theme={theme} className="school-dialog">
               <DialogHeader>
                 <DialogTitle>Assign Item to Student</DialogTitle>
                 <DialogDescription>
@@ -441,6 +444,9 @@ export default function MerchandiseManagementContent() {
               <div className="space-y-4">
                 <div className="space-y-2">
                   <Label htmlFor="student">Student</Label>
+                  {studentsQuery.isError&&<button type="button" className="text-destructive" onClick={()=>void studentsQuery.refetch()}>Could not load students. Retry</button>}
+                  {studentsQuery.isLoading&&<p>Loading students…</p>}
+                  {students?.length===0&&<p>Add a student to the roster before assigning items.</p>}
                   <Select value={attachData.studentId} onValueChange={(value) => setAttachData({ ...attachData, studentId: value })}>
                     <SelectTrigger>
                       <SelectValue placeholder="Select student" />
@@ -456,12 +462,12 @@ export default function MerchandiseManagementContent() {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="item">Item</Label>
-                  <Select value={attachData.itemId} onValueChange={(value) => setAttachData({ ...attachData, itemId: value })}>
+                  <Select value={attachData.itemId} onValueChange={(value) => setAttachData({ ...attachData, itemId: value, size:"" })}>
                     <SelectTrigger>
                       <SelectValue placeholder="Select item" />
                     </SelectTrigger>
                     <SelectContent>
-                      {items?.map((item) => (
+                      {catalog.data?.map((item) => (
                         <SelectItem key={item.id} value={item.id.toString()}>
                           {item.name} ({item.type})
                         </SelectItem>
@@ -469,7 +475,7 @@ export default function MerchandiseManagementContent() {
                     </SelectContent>
                   </Select>
                 </div>
-                {attachData.itemId && items?.find(i => i.id === parseInt(attachData.itemId))?.requiresSize && (
+                {attachData.itemId && !!catalog.data?.find(i => i.id === parseInt(attachData.itemId))?.requiresSize && (
                   <div className="space-y-2">
                     <Label htmlFor="size">Size</Label>
                     <Select value={attachData.size} onValueChange={(value) => setAttachData({ ...attachData, size: value })}>
@@ -527,15 +533,15 @@ export default function MerchandiseManagementContent() {
         {/* Items List */}
         <Card>
         <CardHeader>
-          <CardTitle>Merchandise Items</CardTitle>
-          <CardDescription>All available merchandise items in your inventory</CardDescription>
+          <CardTitle>Merchandise</CardTitle>
+          <CardDescription>Assignments track pickups. Adjust quantities separately after handoff.</CardDescription>
         </CardHeader>
         <CardContent>
           {itemsLoading ? (
             <div className="text-center py-8 text-muted-foreground">Loading...</div>
           ) : !items || items.length === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
-              No items yet. Create your first merchandise item to get started.
+              {search?"No matching items.":manager?"Create your first item to start tracking inventory.":"No items in the catalog."}
             </div>
           ) : viewMode === "list" ? (
             <Table>
@@ -568,7 +574,7 @@ export default function MerchandiseManagementContent() {
                           {item.lowStockThreshold !== null && item.stockQuantity > 0 && item.stockQuantity <= item.lowStockThreshold && <Badge variant="outline" className="text-xs text-orange-600 border-orange-600">Low Stock</Badge>}
                         </div>
                       ) : (
-                        <span className="text-muted-foreground">Unlimited</span>
+                        <span className="text-muted-foreground">Not tracked</span>
                       )}
                     </TableCell>
                     <TableCell>{item.requiresSize ? "Yes" : "No"}</TableCell>
@@ -576,7 +582,7 @@ export default function MerchandiseManagementContent() {
                       {item.description || "—"}
                     </TableCell>
                     <TableCell className="text-right">
-                      {item.stockQuantity !== null && item.stockQuantity !== undefined && (
+                      {manager && item.stockQuantity !== null && item.stockQuantity !== undefined && (
                         <Button
                           variant="ghost"
                           size="sm"
@@ -629,7 +635,7 @@ export default function MerchandiseManagementContent() {
                             {item.lowStockThreshold !== null && item.stockQuantity > 0 && item.stockQuantity <= item.lowStockThreshold && <Badge variant="outline" className="text-xs text-orange-600 border-orange-600">Low</Badge>}
                           </div>
                         ) : (
-                          <span className="text-muted-foreground">Unlimited</span>
+                          <span className="text-muted-foreground">Not tracked</span>
                         )}
                       </div>
                       <div className="flex justify-between">
@@ -642,7 +648,7 @@ export default function MerchandiseManagementContent() {
                         </p>
                       )}
                     </div>
-                    {item.stockQuantity !== null && item.stockQuantity !== undefined && (
+                    {manager && item.stockQuantity !== null && item.stockQuantity !== undefined && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -661,9 +667,10 @@ export default function MerchandiseManagementContent() {
         </CardContent>
         </Card>
 
+        {manager&&!!catalog.data?.length&&<ReorderSuggestions />}
         {/* Stock Adjustment Dialog */}
         <Dialog open={showStockDialog} onOpenChange={setShowStockDialog}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent data-school-theme={theme} className="school-dialog sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Adjust Stock Quantity</DialogTitle>
             <DialogDescription>
@@ -742,7 +749,7 @@ export default function MerchandiseManagementContent() {
             </Button>
             <Button
               onClick={handleStockAdjustment}
-              disabled={updateStock.isPending}
+              disabled={updateStock.isPending||stockAdjustment.newQuantity<0||!stockAdjustment.adjustmentReason}
             >
               {updateStock.isPending ? "Saving..." : "Save Changes"}
             </Button>
@@ -753,7 +760,7 @@ export default function MerchandiseManagementContent() {
         <BulkAssignDialog
         open={showBulkAssignDialog}
         onOpenChange={setShowBulkAssignDialog}
-        items={items || []}
+        items={catalog.data || []}
         onSuccess={() => {
           utils.merchandise.getPendingFulfillments.invalidate();
           utils.merchandise.getStatistics.invalidate();

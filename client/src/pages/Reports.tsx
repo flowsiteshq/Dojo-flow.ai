@@ -1,187 +1,344 @@
-import React, { useState, useEffect } from 'react';
-import ManagementLayout from '@/components/ManagementLayout';
-import { Button } from '@/components/ui/button';
-import { BarChart3, Download, TrendingUp, Users, DollarSign, Calendar, FileText } from 'lucide-react';
+import { useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { ArrowUpRight, Download, RotateCw } from "lucide-react";
+import { trpc } from "@/lib/trpc";
+import { QueryState, SchoolWorkspace } from "./SchoolWorkspace";
+import Attendance from "./Attendance";
 
-export default function Reports({ onLogout, theme, toggleTheme }) {
-  const [stats, setStats] = useState({
-    ytd_revenue: 125000,
-    student_growth: 85,
-    attendance_rate: 92
+const series = {
+  attended: "Visits",
+  members: "New students",
+  leads: "New leads",
+};
+const cols = { ...series, missed: "Missed", excused: "Excused" };
+const keys = Object.keys(cols) as Array<keyof typeof cols>;
+const label = (date: string) =>
+  new Date(date + "T00:00:00Z").toLocaleDateString("en-US", {
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
   });
 
+export default function Reports() {
+  const [params, setParams] = useSearchParams();
+  const follow = params.get("view") === "attendance";
+  const [days, setDays] = useState<7 | 30 | 90>(30),
+    [metric, setMetric] = useState<keyof typeof series>("attended");
+  const report = trpc.dashboard.schoolReport.useQuery({ days }),
+    roster = trpc.students.getAnalytics.useQuery(undefined, {
+      enabled: !follow,
+    });
+  const data = report.data,
+    rows = data?.days ?? [],
+    now = roster.data;
+  const max = Math.max(...rows.map(r => r[metric] ?? 0), 0);
+  const sum = (k: keyof typeof cols) =>
+    rows[0]?.[k] == null
+      ? null
+      : rows.reduce((total, r) => total + Number(r[k]), 0);
+  const visits = sum("attended"),
+    missed = sum("missed"),
+    rate =
+      visits !== null && missed !== null && visits + missed > 0
+        ? Math.round((visits * 100) / (visits + missed)) + "%"
+        : "—";
+  const exportCSV = () => {
+    if (!data || !rows.length) return;
+    // Only generated dates, numeric aggregates and fixed column names are exported.
+    const content = [
+      ["Date (UTC)", ...keys.map(k => cols[k])],
+      ...rows.map(r => [r.day, ...keys.map(k => r[k] ?? "")]),
+    ]
+      .map(r => r.join(","))
+      .join("\r\n");
+    const url = URL.createObjectURL(
+      new Blob([content], { type: "text/csv;charset=utf-8;" })
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "school-activity-" + data.start + "-" + data.end + ".csv";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const reload = () => {
+    void report.refetch();
+    if (!follow) void roster.refetch();
+  };
   return (
-    <ManagementLayout>
-      <div className="p-6 max-w-7xl mx-auto">
-        {/* Header */}
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <h1 className="text-3xl font-bold text-white mb-2">Reports & Analytics</h1>
-            <p className="text-gray-400">Insights and performance metrics for your dojo</p>
-          </div>
-          <button className="bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors">
-            <Download className="h-4 w-4" />
-            Export All Reports
+    <SchoolWorkspace
+      title="Reports"
+      description={
+        data ? data.start + " – " + data.end + " · UTC" : "School activity"
+      }
+      actions={
+        <>
+          <button
+            className="school-icon"
+            title="Refresh"
+            aria-label="Refresh reports"
+            disabled={report.isFetching}
+            onClick={reload}
+          >
+            <RotateCw size={17} />
+          </button>
+          <button
+            onClick={exportCSV}
+            className="school-btn primary"
+            disabled={!rows.length || report.isError}
+          >
+            <Download size={16} />
+            Export daily CSV
+          </button>
+        </>
+      }
+    >
+      <div className="school-toolbar">
+        <div className="school-tabs" role="group" aria-label="Report">
+          <button aria-pressed={!follow} onClick={() => setParams({})}>
+            Overview
+          </button>
+          <button
+            aria-pressed={follow}
+            onClick={() => setParams({ view: "attendance" })}
+          >
+            Attendance
           </button>
         </div>
-
-        {/* Stats Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-          <div className="bg-gray-800 p-6 rounded-lg border border-gray-700">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-gray-400 text-sm">Total Revenue (YTD)</p>
-                <p className="text-3xl font-bold text-white mt-1">
-                  ${stats.ytd_revenue.toLocaleString()}
-                </p>
-                <p className="text-xs text-gray-500 mt-1">Year to date</p>
-              </div>
-              <div className="p-3 bg-green-500/10 rounded-lg">
-                <DollarSign className="h-8 w-8 text-green-500" />
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-gray-800 p-6 rounded-lg border border-gray-700">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-gray-400 text-sm">Total Students</p>
-                <p className="text-3xl font-bold text-white mt-1">{stats.student_growth}</p>
-                <p className="text-xs text-gray-500 mt-1">Currently enrolled</p>
-              </div>
-              <div className="p-3 bg-blue-500/10 rounded-lg">
-                <Users className="h-8 w-8 text-blue-500" />
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-gray-800 p-6 rounded-lg border border-gray-700">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-gray-400 text-sm">Avg. Attendance</p>
-                <p className="text-3xl font-bold text-white mt-1">{stats.attendance_rate}%</p>
-                <p className="text-xs text-gray-500 mt-1">Based on records</p>
-              </div>
-              <div className="p-3 bg-purple-500/10 rounded-lg">
-                <Calendar className="h-8 w-8 text-purple-500" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Report Categories */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
-          <button className="bg-gray-800 hover:bg-gray-750 p-6 rounded-lg border border-gray-700 text-left transition-colors group">
-            <div className="flex items-center justify-between mb-3">
-              <BarChart3 className="h-8 w-8 text-blue-500" />
-              <TrendingUp className="h-5 w-5 text-green-500 opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-            <h3 className="text-lg font-semibold text-white mb-1">Revenue Report</h3>
-            <p className="text-sm text-gray-400">Monthly and annual revenue breakdown</p>
-          </button>
-
-          <button className="bg-gray-800 hover:bg-gray-750 p-6 rounded-lg border border-gray-700 text-left transition-colors group">
-            <div className="flex items-center justify-between mb-3">
-              <Users className="h-8 w-8 text-purple-500" />
-              <TrendingUp className="h-5 w-5 text-green-500 opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-            <h3 className="text-lg font-semibold text-white mb-1">Student Growth</h3>
-            <p className="text-sm text-gray-400">Enrollment trends and retention rates</p>
-          </button>
-
-          <button className="bg-gray-800 hover:bg-gray-750 p-6 rounded-lg border border-gray-700 text-left transition-colors group">
-            <div className="flex items-center justify-between mb-3">
-              <Calendar className="h-8 w-8 text-green-500" />
-              <TrendingUp className="h-5 w-5 text-green-500 opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-            <h3 className="text-lg font-semibold text-white mb-1">Attendance Report</h3>
-            <p className="text-sm text-gray-400">Class attendance patterns and statistics</p>
-          </button>
-
-          <button className="bg-gray-800 hover:bg-gray-750 p-6 rounded-lg border border-gray-700 text-left transition-colors group">
-            <div className="flex items-center justify-between mb-3">
-              <DollarSign className="h-8 w-8 text-yellow-500" />
-              <TrendingUp className="h-5 w-5 text-green-500 opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-            <h3 className="text-lg font-semibold text-white mb-1">Payment Report</h3>
-            <p className="text-sm text-gray-400">Payment history and outstanding balances</p>
-          </button>
-
-          <button className="bg-gray-800 hover:bg-gray-750 p-6 rounded-lg border border-gray-700 text-left transition-colors group">
-            <div className="flex items-center justify-between mb-3">
-              <FileText className="h-8 w-8 text-red-500" />
-              <TrendingUp className="h-5 w-5 text-green-500 opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-            <h3 className="text-lg font-semibold text-white mb-1">Belt Testing</h3>
-            <p className="text-sm text-gray-400">Testing schedules and promotion rates</p>
-          </button>
-
-          <button className="bg-gray-800 hover:bg-gray-750 p-6 rounded-lg border border-gray-700 text-left transition-colors group">
-            <div className="flex items-center justify-between mb-3">
-              <BarChart3 className="h-8 w-8 text-cyan-500" />
-              <TrendingUp className="h-5 w-5 text-green-500 opacity-0 group-hover:opacity-100 transition-opacity" />
-            </div>
-            <h3 className="text-lg font-semibold text-white mb-1">Custom Report</h3>
-            <p className="text-sm text-gray-400">Build your own custom reports</p>
-          </button>
-        </div>
-
-        {/* Quick Stats Table */}
-        <div className="bg-gray-800 rounded-lg border border-gray-700 overflow-hidden">
-          <div className="p-6 border-b border-gray-700">
-            <h2 className="text-xl font-semibold text-white">Quick Statistics</h2>
-            <p className="text-gray-400 text-sm mt-1">Overview of key metrics</p>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead className="bg-gray-750">
-                <tr>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">Metric</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">This Month</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">Last Month</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">Change</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-700">
-                <tr className="hover:bg-gray-750 transition-colors">
-                  <td className="px-6 py-4 whitespace-nowrap text-white font-medium">New Students</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-gray-300">12</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-gray-300">8</td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <span className="px-3 py-1 text-xs font-medium rounded-full bg-green-500/20 text-green-400">+50%</span>
-                  </td>
-                </tr>
-                <tr className="hover:bg-gray-750 transition-colors">
-                  <td className="px-6 py-4 whitespace-nowrap text-white font-medium">Revenue</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-gray-300">$15,200</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-gray-300">$14,800</td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <span className="px-3 py-1 text-xs font-medium rounded-full bg-green-500/20 text-green-400">+2.7%</span>
-                  </td>
-                </tr>
-                <tr className="hover:bg-gray-750 transition-colors">
-                  <td className="px-6 py-4 whitespace-nowrap text-white font-medium">Attendance Rate</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-gray-300">92%</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-gray-300">89%</td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <span className="px-3 py-1 text-xs font-medium rounded-full bg-green-500/20 text-green-400">+3.4%</span>
-                  </td>
-                </tr>
-                <tr className="hover:bg-gray-750 transition-colors">
-                  <td className="px-6 py-4 whitespace-nowrap text-white font-medium">Active Classes</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-gray-300">18</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-gray-300">18</td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <span className="px-3 py-1 text-xs font-medium rounded-full bg-gray-500/20 text-gray-400">0%</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+        <div className="school-tabs" role="group" aria-label="Date range">
+          {([7, 30, 90] as const).map(n => (
+            <button
+              aria-pressed={n === days}
+              key={n}
+              onClick={() => setDays(n)}
+            >
+              {n} days
+            </button>
+          ))}
         </div>
       </div>
-    </ManagementLayout>
+      <QueryState
+        loading={report.isLoading}
+        error={report.isError}
+        retry={reload}
+      >
+        {data && (
+          <>
+            {(!data.available.members ||
+              !data.available.leads ||
+              !data.available.attendance ||
+              (data.canManage && data.paid === null)) && (
+              <div role="alert" className="school-row school-panel">
+                Some sources are unavailable. Missing values are blank in the
+                CSV.
+                <button className="school-btn" onClick={reload}>
+                  Retry
+                </button>
+              </div>
+            )}
+            <div className="school-metrics">
+              <button
+                onClick={() => {
+                  setMetric("attended");
+                  setParams({ view: "attendance" });
+                }}
+              >
+                <span>Recorded visits</span>
+                <strong>{visits ?? "—"}</strong>
+                <small>Attendance details →</small>
+              </button>
+              <div>
+                <span>Attendance rate</span>
+                <strong>{rate}</strong>
+                <small>Excludes excused absences</small>
+              </div>
+              {follow ? (
+                <>
+                  <div>
+                    <span>Missed</span>
+                    <strong>{missed ?? "—"}</strong>
+                  </div>
+                  <div>
+                    <span>Excused</span>
+                    <strong>{sum("excused") ?? "—"}</strong>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <Link to="/students">
+                    <span>New students</span>
+                    <strong>{sum("members") ?? "—"}</strong>
+                    <small>View roster →</small>
+                  </Link>
+                  <Link to="/leads">
+                    <span>New leads</span>
+                    <strong>{sum("leads") ?? "—"}</strong>
+                    <small>Excludes orbit samples →</small>
+                  </Link>
+                  {data.canManage && (
+                    <div>
+                      <span>Tuition payments</span>
+                      <strong>{data.paid ?? "—"}</strong>
+                      <small>Records marked paid</small>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+            {follow ? (
+              <Attendance />
+            ) : (
+              <div className="school-split">
+                <article className="school-panel">
+                  <div className="school-row">
+                    <h2>Daily activity</h2>
+                    <select
+                      className="school-control"
+                      aria-label="Chart series"
+                      value={metric}
+                      onChange={e =>
+                        setMetric(e.target.value as keyof typeof series)
+                      }
+                    >
+                      {Object.entries(series).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <QueryState
+                    empty={!max}
+                    message={
+                      sum(metric) == null
+                        ? "Source unavailable"
+                        : "No " +
+                          series[metric].toLowerCase() +
+                          " in this period"
+                    }
+                  >
+                    <div className="school-muted">
+                      Daily high: {max} ·{" "}
+                      {label(
+                        rows.find(r => r[metric] === max)?.day || data.start
+                      )}
+                    </div>
+                    <div
+                      className="school-chart"
+                      role="img"
+                      aria-label={
+                        series[metric] +
+                        " by day. Values in the daily records table."
+                      }
+                    >
+                      {rows.map(r => (
+                        <div key={r.day} title={r.day + ": " + r[metric]}>
+                          <i
+                            style={{
+                              height:
+                                ((r[metric] ?? 0) / Math.max(1, max)) * 100 +
+                                "%",
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="school-row school-muted">
+                      <span>{label(data.start)}</span>
+                      <span>{label(data.end)}</span>
+                    </div>
+                  </QueryState>
+                </article>
+                <article className="school-panel">
+                  <div className="school-row">
+                    <h2>Roster today</h2>
+                    <Link
+                      to="/students"
+                      aria-label="Open roster"
+                      className="school-icon"
+                    >
+                      <ArrowUpRight size={18} />
+                    </Link>
+                  </div>
+                  <QueryState
+                    loading={roster.isLoading}
+                    error={roster.isError}
+                    retry={() => void roster.refetch()}
+                    empty={!now?.total}
+                    message="No enrollment records yet"
+                  >
+                    {now && (
+                      <>
+                        <div className="school-breakdown">
+                          {[
+                            { label: "Active", value: now.active },
+                            { label: "On hold", value: now.pending },
+                            { label: "Inactive", value: now.inactive },
+                          ].map(r => (
+                            <div key={r.label}>
+                              <div className="school-row">
+                                <span>{r.label}</span>
+                                <strong>{r.value}</strong>
+                              </div>
+                              <div className="school-bar">
+                                <i
+                                  style={{
+                                    width:
+                                      (r.value / Math.max(now.total, 1)) * 100 +
+                                      "%",
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="school-foot">
+                          <span>{now.total} students</span>
+                          <button
+                            className="school-btn"
+                            onClick={() => setParams({ view: "attendance" })}
+                          >
+                            {now.atRisk} to follow up <ArrowUpRight size={15} />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </QueryState>
+                </article>
+              </div>
+            )}
+            <details className="school-panel">
+              <summary style={{ cursor: "pointer", fontWeight: 620 }}>
+                Daily records · {days} days
+              </summary>
+              <div
+                className="school-table"
+                style={{ maxHeight: 420, marginTop: 12 }}
+              >
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date (UTC)</th>
+                      {keys.map(k => (
+                        <th key={k}>{cols[k]}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...rows].reverse().map(r => (
+                      <tr key={r.day}>
+                        <td>{r.day}</td>
+                        {keys.map(k => (
+                          <td key={k}>{r[k] ?? "—"}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </>
+        )}
+      </QueryState>
+    </SchoolWorkspace>
   );
 }
-

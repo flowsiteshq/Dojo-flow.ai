@@ -9,102 +9,14 @@ import "./index.css";
 import "./styles/dojo-animations.css";
 import "./radix-z-index-fix.css";
 
-// DojoFlow v2 — onboarding overlay active
-console.log('DojoFlow Kiosk - main.tsx loaded');
-
-const queryClient = new QueryClient();
-
-const redirectToLoginIfUnauthorized = (error: unknown) => {
-  if (!(error instanceof TRPCClientError)) return;
-  if (typeof window === "undefined") return;
-
-  const isUnauthorized = error.message === UNAUTHED_ERR_MSG;
-
-  if (!isUnauthorized) return;
-
-  // Don't redirect on public pages
-  const publicRoutes = [
-    // Root and marketing pages
-    '/',
-    '/public',
-    '/public-old',
-    '/schools',
-    '/fitness',
-    '/studios',
-    '/kai-onboarding',
-    '/welcome',
-    // Auth pages
-    '/owner',
-    '/staff/login',
-    '/student-login',
-    '/login',
-    '/forgot-password',
-    '/reset-password',
-    '/select-organization',
-    // Onboarding
-    '/onboarding',
-    '/owner/onboarding',
-    '/onboarding/setup',
-    // Kiosk & public-facing
-    '/kiosk',
-    '/kiosk-home',
-    '/kiosk-live',
-    '/checkin',
-    // Lead capture & locations
-    '/lead-capture',
-    '/lead-capture-location',
-    '/locations',
-    // Student portal
-    '/student-login',
-    '/student',
-    // Enrollment
-    '/enrollment',
-    '/waiver',
-    '/payment',
-    '/new-visitor',
-    '/events',
-    '/shop',
-    '/referral',
-    '/feedback',
-  ];
-  
-  const currentPath = window.location.pathname;
-  const isPublicRoute = publicRoutes.some(route => 
-    currentPath === route || currentPath.startsWith(route + '/')
-  );
-  
-  if (isPublicRoute) {
-    console.log('[Auth] Skipping redirect on public route:', currentPath);
-    return;
-  }
-
-  // Redirect to owner login page
-  window.location.href = "/owner";
-};
-
-queryClient.getQueryCache().subscribe(event => {
-  if (event.type === "updated" && event.action.type === "error") {
-    const error = event.query.state.error;
-    redirectToLoginIfUnauthorized(error);
-    // Suppress UNAUTHORIZED errors on public/login routes — they are expected
-    const isUnauthedError = error instanceof TRPCClientError && error.message === UNAUTHED_ERR_MSG;
-    const currentPath = window.location.pathname;
-    const isPublicPath = ['/', '/public', '/public-old', '/schools', '/fitness', '/studios', '/kai-onboarding', '/welcome', '/owner', '/staff/login', '/student-login', '/login', '/forgot-password', '/reset-password', '/select-organization', '/onboarding', '/kiosk', '/kiosk-home', '/kiosk-live', '/checkin', '/lead-capture', '/lead-capture-location', '/locations', '/student', '/enrollment', '/waiver', '/payment', '/new-visitor', '/events', '/shop', '/referral', '/feedback'].some(
-      r => currentPath === r || currentPath.startsWith(r + '/')
-    );
-    if (!(isUnauthedError && isPublicPath)) {
-      console.error("[API Query Error]", error);
-    }
-  }
-});
-
-queryClient.getMutationCache().subscribe(event => {
-  if (event.type === "updated" && event.action.type === "error") {
-    const error = event.mutation.state.error;
-    redirectToLoginIfUnauthorized(error);
-    console.error("[API Mutation Error]", error);
-  }
-});
+import "./styles/workspace.css";
+import {independentSession} from "./routes/access";
+const queryClient=new QueryClient({defaultOptions:{queries:{retry:1,staleTime:15000}}});
+function requireLogin(error:unknown){
+  if(error instanceof TRPCClientError && error.message===UNAUTHED_ERR_MSG && !independentSession(window.location.pathname)) window.location.replace("/owner");
+}
+queryClient.getQueryCache().subscribe(e=>{if(e.type==="updated"&&e.action.type==="error")requireLogin(e.query.state.error)});
+queryClient.getMutationCache().subscribe(e=>{if(e.type==="updated"&&e.action.type==="error")requireLogin(e.mutation.state.error)});
 
 const trpcClient = trpc.createClient({
   links: [
@@ -128,3 +40,14 @@ createRoot(document.getElementById("root")!).render(
     </QueryClientProvider>
   </trpc.Provider>
 );
+
+// Avoid requesting literal build-time placeholder URLs when analytics is not configured.
+const analytics=import.meta.env.VITE_ANALYTICS_ENDPOINT;
+function enableAnalytics(){
+if(!document.getElementById("df-analytics")&&localStorage.getItem("dojoflow-cookie-consent")==="accepted"&&analytics?.startsWith("https://")&&import.meta.env.VITE_ANALYTICS_WEBSITE_ID){
+  const script=document.createElement("script");script.src=analytics+"/umami";
+  script.dataset.websiteId=import.meta.env.VITE_ANALYTICS_WEBSITE_ID;script.defer=true;script.id="df-analytics";document.head.appendChild(script);
+}
+}
+window.addEventListener("analytics-consent",enableAnalytics);
+enableAnalytics();

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import passport from "./passport";
+import type { users } from "../../drizzle/schema";
 
 const router = Router();
 
@@ -24,7 +25,7 @@ router.get(
 
 // Logout route
 router.post("/logout", (req, res) => {
-  req.logout((err) => {
+  req.logout(err => {
     if (err) {
       return res.status(500).json({ error: "Logout failed" });
     }
@@ -35,7 +36,10 @@ router.post("/logout", (req, res) => {
 // Get current user
 router.get("/me", (req, res) => {
   if (req.isAuthenticated()) {
-    res.json({ user: req.user });
+    // Passport deserializes a full database row. Only expose profile fields.
+    const { id, name, email, role, photoUrl } =
+      req.user as typeof users.$inferSelect;
+    res.json({ user: { id, name, email, role, photoUrl } });
   } else {
     res.status(401).json({ error: "Not authenticated" });
   }

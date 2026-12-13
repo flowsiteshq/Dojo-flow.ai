@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
+import { publicProcedure, orgScopedProcedure, router } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
-import { eq } from "drizzle-orm";
-import { locations } from "../drizzle/schema";
+import { eq, and, gte } from "drizzle-orm";
+import { activeKiosk, checkVisitRate, normalizeKioskPhone } from "./kioskAccess";
+import { locations, students, studentAttendance } from "../drizzle/schema";
 
 // Kiosk settings schema
 const kioskSettingsSchema = z.object({
@@ -62,7 +63,7 @@ export const kioskRouter = router({
   /**
    * Get kiosk settings for a location (admin only)
    */
-  getKioskSettings: protectedProcedure
+  getKioskSettings: orgScopedProcedure
     .input(z.object({ locationId: z.number() }))
     .query(async ({ ctx, input }) => {
       if (!ctx.db) {
@@ -75,7 +76,7 @@ export const kioskRouter = router({
       const location = await ctx.db
         .select()
         .from(locations)
-        .where(eq(locations.id, input.locationId))
+        .where(and(eq(locations.id, input.locationId),eq(locations.organizationId,ctx.currentOrganizationId)))
         .limit(1);
 
       if (!location || location.length === 0) {
@@ -115,7 +116,7 @@ export const kioskRouter = router({
   /**
    * Update kiosk settings for a location (admin only)
    */
-  updateKioskSettings: protectedProcedure
+  updateKioskSettings: orgScopedProcedure
     .input(
       z.object({
         locationId: z.number(),
@@ -137,7 +138,7 @@ export const kioskRouter = router({
       const location = await ctx.db
         .select()
         .from(locations)
-        .where(eq(locations.id, input.locationId))
+        .where(and(eq(locations.id, input.locationId),eq(locations.organizationId,ctx.currentOrganizationId)))
         .limit(1);
 
       if (!location || location.length === 0) {
@@ -179,7 +180,7 @@ export const kioskRouter = router({
           kioskSettings: settingsJson,
           updatedAt:new Date().toISOString(),
         })
-        .where(eq(locations.id, input.locationId));
+        .where(and(eq(locations.id, input.locationId),eq(locations.organizationId,ctx.currentOrganizationId)));
 
       const result = {
         success: true,
@@ -258,14 +259,14 @@ export const kioskRouter = router({
           id: c.id,
           name: c.name,
           time: c.startTime,
-          instructor: c.instructorName,
+          instructor: c.instructor,
           capacity: c.capacity,
         })),
-        todaysFocus: todaysFocus.length > 0 ? todaysFocus : ['Discipline', 'Confidence', 'Fitness'],
+        todaysFocus,
         nextClass: upcomingClasses[0] ? {
           name: upcomingClasses[0].name,
           time: upcomingClasses[0].startTime,
-          minutesUntil: 30, // Will be calculated on client
+          minutesUntil: null,
         } : null,
       };
     }),
@@ -330,7 +331,7 @@ export const kioskRouter = router({
   /**
    * List all locations with kiosk status (admin only)
    */
-  listLocations: protectedProcedure.query(async ({ ctx }) => {
+  listLocations: orgScopedProcedure.query(async ({ ctx }) => {
     if (!ctx.db) {
       throw new TRPCError({
         code: "INTERNAL_SERVER_ERROR",
@@ -347,7 +348,7 @@ export const kioskRouter = router({
         kioskSlug: locations.kioskSlug,
       })
       .from(locations)
-      .where(eq(locations.isActive, 1));
+      .where(and(eq(locations.isActive, 1),eq(locations.organizationId,ctx.currentOrganizationId)));
 
     return allLocations.map((loc) => ({
       ...loc,
@@ -508,9 +509,11 @@ export const kioskRouter = router({
   /**
    * Get location background with fallback logic
    */
-  getLocationBackground: publicProcedure
+  getLocationBackground: orgScopedProcedure
     .input(z.object({ locationId: z.number() }))
     .query(async ({ ctx, input }) => {
+      const [site] = ctx.db ? await ctx.db.select({id:locations.id}).from(locations).where(and(eq(locations.organizationId,ctx.currentOrganizationId),eq(locations.id,input.locationId))).limit(1) : [];
+      if(!site) throw new TRPCError({code:"NOT_FOUND"});
       const { getLocationBackgroundWithFallback } = await import("./db");
       console.log('[TRUTH_TRACE] getLocationBackground query - locationId:', input.locationId);
       const background = await getLocationBackgroundWithFallback(input.locationId);
@@ -521,7 +524,7 @@ export const kioskRouter = router({
   /**
    * Update location background settings (protected)
    */
-  updateLocationBackground: protectedProcedure
+  updateLocationBackground: orgScopedProcedure
     .input(
       z.object({
         locationId: z.number(),
@@ -533,6 +536,8 @@ export const kioskRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      const [site] = ctx.db ? await ctx.db.select({id:locations.id}).from(locations).where(and(eq(locations.organizationId,ctx.currentOrganizationId),eq(locations.id,input.locationId))).limit(1) : [];
+      if(!site) throw new TRPCError({code:"NOT_FOUND"});
       if (!ctx.user) {
         throw new TRPCError({
           code: "UNAUTHORIZED",
@@ -562,7 +567,7 @@ export const kioskRouter = router({
   /**
    * Upload custom background image
    */
-  uploadCustomBackground: protectedProcedure
+  uploadCustomBackground: orgScopedProcedure
     .input(
       z.object({
         locationId: z.number(),
@@ -572,6 +577,8 @@ export const kioskRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      const [site] = ctx.db ? await ctx.db.select({id:locations.id}).from(locations).where(and(eq(locations.organizationId,ctx.currentOrganizationId),eq(locations.id,input.locationId))).limit(1) : [];
+      if(!site) throw new TRPCError({code:"NOT_FOUND"});
       if (!ctx.user) {
         throw new TRPCError({
           code: "UNAUTHORIZED",
@@ -632,7 +639,7 @@ export const kioskRouter = router({
   /**
    * Upload background image and save to appearance settings
    */
-  uploadBackgroundImage: protectedProcedure
+  uploadBackgroundImage: orgScopedProcedure
     .input(
       z.object({
         locationId: z.number(),
@@ -641,6 +648,8 @@ export const kioskRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      const [site] = ctx.db ? await ctx.db.select({id:locations.id}).from(locations).where(and(eq(locations.organizationId,ctx.currentOrganizationId),eq(locations.id,input.locationId))).limit(1) : [];
+      if(!site) throw new TRPCError({code:"NOT_FOUND"});
       if (!ctx.user) {
         throw new TRPCError({
           code: "UNAUTHORIZED",
@@ -672,12 +681,12 @@ export const kioskRouter = router({
         // Upload to S3
         const { url } = await storagePut(fileKey, buffer, input.mimeType);
 
-        // Update kiosk settings with background image URL
-        const success = await updateKioskSettings(input.locationId, {
-          appearance: {
-            backgroundImageUrl: url,
-          },
-        });
+        // Location kiosks still use appearance.backgroundImageUrl. The shared
+        // helper merges this legacy patch alongside newer device settings.
+        const patch: Parameters<typeof updateKioskSettings>[1] & {
+          appearance: Pick<KioskSettings["appearance"], "backgroundImageUrl">;
+        } = { appearance: { backgroundImageUrl: url } };
+        const success = await updateKioskSettings(input.locationId, patch);
 
         if (!success) {
           throw new TRPCError({
@@ -696,168 +705,46 @@ export const kioskRouter = router({
       }
     }),
 
-  /**
-   * Remove custom background and revert to preset
-   */
-  /**
-   * Student check-in endpoint
-   * Records student check-in for attendance tracking
-   */
-  checkInStudent: publicProcedure
-    .input(
-      z.object({
-        slug: z.string(),
-        studentId: z.number().optional(),
-        studentName: z.string().optional(),
-        classSessionId: z.number().optional(),
-      })
-    )
-    .mutation(async ({ ctx, input }) => {
-      if (!ctx.db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database not available",
-        });
+  // A front desk visit is not evidence that a scheduled class was completed.
+  // Never send a student directory or matching personal data to a public device.
+  checkInStudent: publicProcedure.input(z.object({
+    slug:z.string().trim().min(1).max(255),
+    firstName:z.string().trim().min(1).max(100),
+    phone:z.string().trim().max(24).regex(/^[+() .0-9-]+$/)
+  })).mutation(async ({ctx,input})=>{
+    checkVisitRate(ctx.req.ip||"unknown");
+    const denied=()=>new TRPCError({code:"BAD_REQUEST",message:"Could not confirm check-in. Ask the front desk for help."});
+    if(!ctx.db) throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
+    const kiosk=await activeKiosk(ctx.db,input.slug);
+    const phone=normalizeKioskPhone(input.phone);
+    if(!phone) throw denied();
+    return ctx.db.transaction(async tx=>{
+      const candidates=await tx.select({id:students.id,phone:students.phone,guardianPhone:students.guardianPhone})
+        .from(students).where(and(eq(students.organizationId,kiosk.organizationId),
+          eq(students.status,"Active"),eq(students.firstName,input.firstName))).limit(101).for("update");
+      if(candidates.length>100) throw denied();
+      const matching=candidates.filter(s=>[normalizeKioskPhone(s.phone),normalizeKioskPhone(s.guardianPhone)].includes(phone));
+      if(matching.length!==1) throw denied();
+      const studentId=matching[0].id;
+      const now=Date.now();
+      const timestamp=(time:number)=>new Date(time).toISOString().slice(0,19).replace("T"," ");
+      const [recent]=await tx.select({id:studentAttendance.id}).from(studentAttendance)
+        .where(and(eq(studentAttendance.studentId,studentId),eq(studentAttendance.status,"attended"),
+          gte(studentAttendance.checkedInAt,timestamp(now-180000)))).limit(1);
+      if(!recent){
+        const [result]=await tx.insert(studentAttendance).values({studentId,className:"Front desk visit",
+          status:"attended",isQualified:0,classDate:timestamp(now),checkedInAt:timestamp(now),location:kiosk.locationName});
+        if(!result.insertId) throw denied();
       }
+      return {success:true};
+    });
+  }),
 
-      try {
-        // Get location by slug
-        const location = await ctx.db
-          .select()
-          .from(locations)
-          .where(eq(locations.kioskSlug, input.slug))
-          .limit(1);
-
-        if (!location || location.length === 0) {
-          throw new TRPCError({
-            code: "NOT_FOUND",
-            message: "Location not found",
-          });
-        }
-
-        const loc = location[0];
-
-        // Import check-in table
-        const { kioskCheckIns, students } = await import("../drizzle/schema");
-
-        // Record check-in
-        const checkInResult = await ctx.db
-          .insert(kioskCheckIns)
-          .values({
-            studentId: input.studentId || null,
-            checkInType: input.studentId ? 'student' : 'visitor',
-            checkInTime: new Date().toISOString(),
-            classSessionId: input.classSessionId || null,
-          });
-
-        // If student ID provided, also update attendance record
-        if (input.studentId && input.classSessionId) {
-          const { attendance } = await import("../drizzle/schema");
-          
-          await ctx.db
-            .insert(attendance)
-            .values({
-              studentId: input.studentId,
-              classSessionId: input.classSessionId,
-              status: 'present',
-              checkInTime: new Date().toISOString(),
-            })
-            .onDuplicateKeyUpdate({
-              set: {
-                status: 'present',
-                checkInTime: new Date().toISOString(),
-              },
-            });
-        }
-
-        return {
-          success: true,
-          checkInId: checkInResult[0],
-          message: `Check-in recorded for ${input.studentName || 'visitor'}`,
-        };
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        console.error("[kioskRouter] checkInStudent error:", error);
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: error instanceof Error ? error.message : "Failed to check in student",
-        });
-      }
-    }),
-
-  /**
-   * Search for students by name or ID
-   */
-  searchStudents: publicProcedure
-    .input(
-      z.object({
-        slug: z.string(),
-        query: z.string().min(1),
-      })
-    )
-    .query(async ({ ctx, input }) => {
-      if (!ctx.db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database not available",
-        });
-      }
-
-      try {
-        // Get location by slug
-        const location = await ctx.db
-          .select()
-          .from(locations)
-          .where(eq(locations.kioskSlug, input.slug))
-          .limit(1);
-
-        if (!location || location.length === 0) {
-          throw new TRPCError({
-            code: "NOT_FOUND",
-            message: "Location not found",
-          });
-        }
-
-        const loc = location[0];
-        const { students } = await import("../drizzle/schema");
-        const { or, like } = await import("drizzle-orm");
-
-        // Search students by name or ID
-        const searchResults = await ctx.db
-          .select()
-          .from(students)
-          .where(
-            or(
-              like(students.firstName, `%${input.query}%`),
-              like(students.lastName, `%${input.query}%`),
-              like(students.email, `%${input.query}%`)
-            )
-          )
-          .limit(10);
-
-        return searchResults.map(s => ({
-          id: s.id,
-          firstName: s.firstName,
-          lastName: s.lastName,
-          email: s.email,
-          phone: s.phone,
-          beltRank: s.beltRank,
-          status: s.status,
-          membershipStatus: s.membershipStatus,
-        }));
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        console.error("[kioskRouter] searchStudents error:", error);
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: error instanceof Error ? error.message : "Failed to search students",
-        });
-      }
-    }),
-
-  removeCustomBackground: protectedProcedure
+  removeCustomBackground: orgScopedProcedure
     .input(z.object({ locationId: z.number() }))
     .mutation(async ({ ctx, input }) => {
+      const [site] = ctx.db ? await ctx.db.select({id:locations.id}).from(locations).where(and(eq(locations.organizationId,ctx.currentOrganizationId),eq(locations.id,input.locationId))).limit(1) : [];
+      if(!site) throw new TRPCError({code:"NOT_FOUND"});
       if (!ctx.user) {
         throw new TRPCError({
           code: "UNAUTHORIZED",
@@ -881,7 +768,7 @@ export const kioskRouter = router({
   /**
    * Get a specific kiosk by ID
    */
-  getKiosk: protectedProcedure
+  getKiosk: orgScopedProcedure
     .input(z.object({ kioskId: z.number() }))
     .query(async ({ ctx, input }) => {
       if (!ctx.db) {
@@ -895,7 +782,7 @@ export const kioskRouter = router({
       const kiosk = await ctx.db
         .select()
         .from(kiosks)
-        .where(eq(kiosks.id, input.kioskId))
+        .where(and(eq(kiosks.id, input.kioskId),eq(kiosks.organizationId,ctx.currentOrganizationId)))
         .limit(1);
 
       if (!kiosk || kiosk.length === 0) {

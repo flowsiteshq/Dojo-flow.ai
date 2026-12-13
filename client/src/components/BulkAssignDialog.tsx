@@ -1,3 +1,4 @@
+import { useTheme } from "@/contexts/ThemeContext";
 import { useState, useEffect } from "react";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
@@ -40,6 +41,7 @@ interface BulkAssignDialogProps {
 }
 
 export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess }: BulkAssignDialogProps) {
+  const {theme}=useTheme();
   const [selectedItemId, setSelectedItemId] = useState("");
   const [programFilter, setProgramFilter] = useState("");
   const [beltFilter, setBeltFilter] = useState("");
@@ -48,13 +50,14 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
   const [showSizeMapping, setShowSizeMapping] = useState(false);
 
   // Queries
-  const { data: allStudents } = trpc.students.getAll.useQuery();
-  const { data: programs } = trpc.kai.programs.list.useQuery({});
+  const { data: allStudents } = trpc.students.list.useQuery(undefined,{enabled:open});
+  const { data: programs } = trpc.kai.programs.list.useQuery({},{enabled:open});
 
   // Mutation
   const bulkAssign = trpc.merchandise.bulkAssignToStudents.useMutation({
     onSuccess: (result) => {
-      toast.success(`Successfully assigned to ${result.successCount} students${result.failedCount > 0 ? `, ${result.failedCount} failed` : ""}`);
+      if(result.failedCount)toast.warning(`Assigned ${result.successCount}; ${result.failedCount} skipped. ${result.failedAssignments[0]?.error||""}`);
+      else toast.success(`Assigned to ${result.successCount} students`);
       onSuccess();
       onOpenChange(false);
       resetForm();
@@ -72,7 +75,7 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
   }) || [];
 
   // Get unique belt ranks from all students
-  const beltRanks = Array.from(new Set(allStudents?.map(s => s.beltRank).filter(Boolean) || []));
+  const beltRanks = Array.from(new Set(allStudents?.map(s => s.beltRank).filter((v):v is string=>!!v) || []));
 
   // Get selected item
   const selectedItem = items.find(i => i.id === parseInt(selectedItemId));
@@ -91,6 +94,7 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
       toast.error("Please select an item");
       return;
     }
+    if(filteredStudents.length>1000){toast.error("Narrow the group to 1,000 students or fewer.");return;}
     if (filteredStudents.length === 0) {
       toast.error("No students match the selected filters");
       return;
@@ -115,7 +119,7 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
       program: programFilter || undefined,
       beltRank: beltFilter || undefined,
       sizeMappings: mappings,
-      pricePaid: pricePaid * 100, // Convert to cents
+      pricePaid: Math.round(pricePaid * 100), // Convert to cents
     });
   };
 
@@ -128,7 +132,7 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl max-h-[80vh] overflow-y-auto">
+      <DialogContent data-school-theme={theme} className="school-dialog max-w-3xl max-h-[80vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
             {showSizeMapping ? "Assign Sizes" : "Bulk Assign Merchandise"}
@@ -161,12 +165,12 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="program">Filter by Program (Optional)</Label>
-                <Select value={programFilter} onValueChange={setProgramFilter}>
+                <Select value={programFilter} onValueChange={v=>setProgramFilter(v==="__all__"?"":v)}>
                   <SelectTrigger>
                     <SelectValue placeholder="All programs" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">All programs</SelectItem>
+                    <SelectItem value="__all__">All programs</SelectItem>
                     {programs?.map((program) => (
                       <SelectItem key={program.id} value={program.name}>
                         {program.name}
@@ -178,12 +182,12 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
 
               <div className="space-y-2">
                 <Label htmlFor="belt">Filter by Belt Level (Optional)</Label>
-                <Select value={beltFilter} onValueChange={setBeltFilter}>
+                <Select value={beltFilter} onValueChange={v=>setBeltFilter(v==="__all__"?"":v)}>
                   <SelectTrigger>
                     <SelectValue placeholder="All belt levels" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">All belt levels</SelectItem>
+                    <SelectItem value="__all__">All belt levels</SelectItem>
                     {beltRanks.map((belt) => (
                       <SelectItem key={belt} value={belt}>
                         {belt}
@@ -206,7 +210,7 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
               />
             </div>
 
-            <div className="p-4 bg-blue-50 rounded-lg border border-blue-200">
+            <div className="p-4 bg-muted rounded-lg border border-border">
               <div className="flex items-center gap-2">
                 <Users className="w-5 h-5 text-blue-600" />
                 <div>
@@ -225,7 +229,7 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="p-4 bg-blue-50 rounded-lg border border-blue-200">
+            <div className="p-4 bg-muted rounded-lg border border-border">
               <p className="text-sm font-medium">
                 {selectedItem?.requiresSize
                   ? "Assign a size to each student below"
@@ -295,7 +299,7 @@ export default function BulkAssignDialog({ open, onOpenChange, items, onSuccess 
                 onClick={handleBulkAssign}
                 disabled={
                   bulkAssign.isPending ||
-                  (selectedItem?.requiresSize && Object.keys(sizeMappings).length !== filteredStudents.length)
+                  (!!selectedItem?.requiresSize && filteredStudents.some(s=>!sizeMappings[s.id]))
                 }
               >
                 {bulkAssign.isPending ? "Assigning..." : `Assign to ${filteredStudents.length} Students`}

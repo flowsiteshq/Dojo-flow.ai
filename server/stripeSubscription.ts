@@ -1,23 +1,33 @@
 /**
  * Stripe Subscription Service
- * 
+ *
  * Handles subscription checkout, webhooks, and lifecycle management
  */
 
-import Stripe from 'stripe';
-import { getDb } from './db';
-import { organizationSubscriptions, aiCreditBalance, subscriptionPlans, creditTopUps, aiCreditTransactions } from '../drizzle/schema';
-import { eq, and } from 'drizzle-orm';
+import Stripe from "stripe";
+import { completedSubscription } from "./commercePolicy";
+import { organizations } from "../drizzle/schema";
+import { getDb } from "./db";
+import {
+  organizationSubscriptions,
+  aiCreditBalance,
+  subscriptionPlans,
+  creditTopUps,
+  aiCreditTransactions,
+} from "../drizzle/schema";
+import { eq, and } from "drizzle-orm";
 
 // Use STRIPE_SECRET_KEY (set to DojoFlow live key in Railway)
 let _stripeInstance: Stripe | null = null;
 function getStripeInstance(): Stripe {
   if (!_stripeInstance) {
-    const key = process.env.STRIPE_SECRET_KEY || '';
+    const key = process.env.STRIPE_SECRET_KEY || "";
     if (!key) {
-      throw new Error('STRIPE_SECRET_KEY is not configured');
+      throw new Error("STRIPE_SECRET_KEY is not configured");
     }
-    _stripeInstance = new Stripe(key, { apiVersion: '2025-11-17.clover' as any });
+    _stripeInstance = new Stripe(key, {
+      apiVersion: "2025-11-17.clover" as any,
+    });
   }
   return _stripeInstance;
 }
@@ -37,42 +47,54 @@ export async function createSubscriptionCheckout(params: {
   cancelUrl: string;
   customerEmail?: string;
 }) {
-  const { organizationId, planId, successUrl, cancelUrl, customerEmail } = params;
+  const { organizationId, planId, successUrl, cancelUrl, customerEmail } =
+    params;
 
   // Get plan details
   const db = await getDb();
-  if (!db) throw new Error('Database not available');
-  
-  const planResults = await db.select().from(subscriptionPlans)
+  if (!db) throw new Error("Database not available");
+
+  const planResults = await db
+    .select()
+    .from(subscriptionPlans)
     .where(eq(subscriptionPlans.id, planId))
     .limit(1);
-  
+
   const plan = planResults[0];
 
-  if (!plan) {
-    throw new Error('Subscription plan not found');
+  if (!plan || plan.isActive !== 1 || plan.monthlyPrice <= 0) {
+    throw new Error("Subscription plan not found");
   }
 
   // Check if organization already has a Stripe customer ID
-  const existingSub = await db.select().from(organizationSubscriptions)
+  const existingSub = await db
+    .select()
+    .from(organizationSubscriptions)
     .where(eq(organizationSubscriptions.organizationId, organizationId))
     .limit(1);
-  
+
   const existingSubRecord = existingSub[0];
 
+  if (
+    existingSubRecord?.stripeSubscriptionId &&
+    existingSubRecord.status !== "cancelled"
+  )
+    throw new Error(
+      "Manage your existing subscription through the billing portal."
+    );
   const sessionParams: Stripe.Checkout.SessionCreateParams = {
-    mode: 'subscription',
-    payment_method_types: ['card'],
+    mode: "subscription",
+    payment_method_types: ["card"],
     line_items: [
       {
         price_data: {
-          currency: 'usd',
+          currency: "usd",
           product_data: {
             name: plan.name,
             description: plan.name || undefined,
           },
           recurring: {
-            interval: 'month',
+            interval: "month",
           },
           unit_amount: plan.monthlyPrice, // Already in cents
         },
@@ -88,7 +110,7 @@ export async function createSubscriptionCheckout(params: {
   };
 
   // Add customer email if provided
-  if (customerEmail) {
+  if (customerEmail && !existingSubRecord?.stripeCustomerId) {
     sessionParams.customer_email = customerEmail;
   }
 
@@ -109,112 +131,163 @@ export async function createSubscriptionCheckout(params: {
  * Handle successful subscription checkout
  */
 export async function handleCheckoutComplete(session: Stripe.Checkout.Session) {
-  const { organizationId, planId, trialType } = session.metadata as { organizationId: string; planId?: string; trialType?: string };
+  const { organizationId, planId, trialType } = session.metadata as {
+    organizationId: string;
+    planId?: string;
+    trialType?: string;
+  };
 
   if (!organizationId) {
-    throw new Error('Missing organizationId in checkout session metadata');
+    throw new Error("Missing organizationId in checkout session metadata");
   }
 
-  const orgId = parseInt(organizationId);
+  const orgId = Number(organizationId);
+  if (
+    !completedSubscription(session, orgId) ||
+    (!planId && trialType !== "trial_7day")
+  )
+    throw new Error("Subscription checkout not confirmed");
   const subscriptionId = session.subscription as string;
   const customerId = session.customer as string;
 
-  // Get database connection
-  const db = await getDb();
-  if (!db) throw new Error('Database not available');
+  const connection = await getDb();
+  if (!connection) throw new Error("Database not available");
+  const current = await stripe.subscriptions.retrieve(subscriptionId);
+  if (
+    current.customer !== customerId ||
+    !["trialing", "active"].includes(current.status)
+  )
+    return { success: false };
+  const period = current.items.data[0];
+  if (!period?.current_period_start || !period.current_period_end)
+    throw new Error("Subscription period missing");
+  return connection.transaction(async db => {
+    const [owner] = await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.id, orgId))
+      .for("update");
+    if (!owner) throw new Error("School not found");
 
-  // Determine if this is a trial checkout
-  const isTrial = trialType === 'trial_7day';
-  
-  let planIdToUse = planId ? parseInt(planId) : 1; // Default to plan 1 if not provided
-  let creditsToAllocate = 15; // 15 starter credits for 7-day trial
+    // Determine if this is a trial checkout
+    const isTrial = trialType === "trial_7day" && current.status === "trialing";
 
-  // If not a trial, get plan details for credit allocation
-  if (!isTrial && planId) {
-    const pId = parseInt(planId);
-    const planResults = await db.select().from(subscriptionPlans)
-      .where(eq(subscriptionPlans.id, pId))
-      .limit(1);
-    
-    const plan = planResults[0];
+    let planIdToUse = planId ? parseInt(planId) : 1; // Default to plan 1 if not provided
+    let creditsToAllocate = 15; // 15 starter credits for 7-day trial
 
-    if (!plan) {
-      throw new Error('Plan not found');
+    // If not a trial, get plan details for credit allocation
+    if (!isTrial && planId) {
+      const pId = parseInt(planId);
+      const planResults = await db
+        .select()
+        .from(subscriptionPlans)
+        .where(eq(subscriptionPlans.id, pId))
+        .limit(1);
+
+      const plan = planResults[0];
+
+      if (!plan) {
+        throw new Error("Plan not found");
+      }
+
+      planIdToUse = pId;
+      creditsToAllocate = plan.monthlyCredits;
     }
 
-    planIdToUse = pId;
-    creditsToAllocate = plan.monthlyCredits;
-  }
+    // Check if subscription already exists
+    const existingResults = await db
+      .select()
+      .from(organizationSubscriptions)
+      .where(eq(organizationSubscriptions.organizationId, orgId))
+      .limit(1);
 
-  // Check if subscription already exists
-  const existingResults = await db.select().from(organizationSubscriptions)
-    .where(eq(organizationSubscriptions.organizationId, orgId))
-    .limit(1);
-  
-  const existing = existingResults[0];
+    const existing = existingResults[0];
 
-  // Calculate trial end date (7 days from now)
-  const trialEndDate = isTrial 
-    ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
-    : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-
-  if (existing) {
-    // Update existing subscription
-    await db.update(organizationSubscriptions)
-      .set({
+    if (existing?.stripeSubscriptionId === subscriptionId)
+      return { success: true };
+    if (existing?.stripeCustomerId && existing.stripeCustomerId !== customerId)
+      throw new Error("Customer mismatch");
+    if (existing?.stripeSubscriptionId && existing.status !== "cancelled")
+      throw new Error("Subscription conflict");
+    const trialEndDate = new Date(period.current_period_end * 1000)
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " ");
+    const startDate = new Date(period.current_period_start * 1000)
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " ");
+    if (existing) {
+      // Update existing subscription
+      await db
+        .update(organizationSubscriptions)
+        .set({
+          planId: planIdToUse,
+          status: isTrial ? "trial" : "active",
+          stripeSubscriptionId: subscriptionId,
+          stripeCustomerId: customerId,
+          currentPeriodStart: startDate,
+          currentPeriodEnd: trialEndDate,
+          trialEndsAt: isTrial ? trialEndDate : null,
+          updatedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+        })
+        .where(eq(organizationSubscriptions.organizationId, orgId));
+    } else {
+      // Create new subscription
+      await db.insert(organizationSubscriptions).values({
+        organizationId: orgId,
         planId: planIdToUse,
-        status: isTrial ? 'trial' : 'active',
+        status: isTrial ? "trial" : "active",
         stripeSubscriptionId: subscriptionId,
         stripeCustomerId: customerId,
-        currentPeriodStart: new Date().toISOString(),
+        currentPeriodStart: startDate,
         currentPeriodEnd: trialEndDate,
         trialEndsAt: isTrial ? trialEndDate : null,
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(organizationSubscriptions.organizationId, orgId));
-  } else {
-    // Create new subscription
-    await db.insert(organizationSubscriptions).values({
-      organizationId: orgId,
-      planId: planIdToUse,
-      status: isTrial ? 'trial' : 'active',
-      stripeSubscriptionId: subscriptionId,
-      stripeCustomerId: customerId,
-      currentPeriodStart: new Date().toISOString(),
-      currentPeriodEnd: trialEndDate,
-      trialEndsAt: isTrial ? trialEndDate : null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
-  }
+        createdAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+        updatedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+      });
+    }
 
-  // Allocate credits (100 for trial, plan credits for regular)
-  await allocateMonthlyCredits(orgId, creditsToAllocate);
+    // Allocate credits (100 for trial, plan credits for regular)
+    await allocateMonthlyCredits(db, orgId, creditsToAllocate);
 
-  console.log(`[Stripe Webhook] Checkout completed for org ${orgId}. Trial: ${isTrial}, Credits: ${creditsToAllocate}`);
+    console.log(
+      `[Stripe Webhook] Checkout completed for org ${orgId}. Trial: ${isTrial}, Credits: ${creditsToAllocate}`
+    );
 
-  return { success: true };
+    return { success: true };
+  });
 }
 
 /**
  * Allocate monthly credits to organization
  */
-async function allocateMonthlyCredits(organizationId: number, credits: number) {
-  const db = await getDb();
-  if (!db) throw new Error('Database not available');
-  
-  const existingResults = await db.select().from(aiCreditBalance)
+type Tx = Parameters<
+  Parameters<NonNullable<Awaited<ReturnType<typeof getDb>>>["transaction"]>[0]
+>[0];
+async function allocateMonthlyCredits(
+  db: Tx,
+  organizationId: number,
+  credits: number
+) {
+  const existingResults = await db
+    .select()
+    .from(aiCreditBalance)
     .where(eq(aiCreditBalance.organizationId, organizationId))
-    .limit(1);
-  
+    .limit(1)
+    .for("update");
+
   const existing = existingResults[0];
 
   if (existing) {
     // Add credits to existing balance
-    await db.update(aiCreditBalance)
+    await db
+      .update(aiCreditBalance)
       .set({
         balance: existing.balance + credits,
-        updatedAt:new Date().toISOString(),
+        periodAllowance: credits,
+        periodUsed: 0,
+        updatedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
       })
       .where(eq(aiCreditBalance.organizationId, organizationId));
   } else {
@@ -222,89 +295,121 @@ async function allocateMonthlyCredits(organizationId: number, credits: number) {
     await db.insert(aiCreditBalance).values({
       organizationId,
       balance: credits,
-      createdAt:new Date().toISOString(),
-      updatedAt:new Date().toISOString(),
+      periodAllowance: credits,
+      periodUsed: 0,
+      createdAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+      updatedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
     });
   }
+  await db
+    .insert(aiCreditTransactions)
+    .values({
+      organizationId,
+      type: "allocation",
+      amount: credits,
+      balanceAfter: (existing?.balance ?? 0) + credits,
+      description: "Subscription credits",
+    });
 }
 
 /**
  * Handle subscription renewal
  */
-export async function handleSubscriptionRenewed(subscription: Stripe.Subscription) {
+export async function handleSubscriptionRenewed(
+  subscription: Stripe.Subscription
+) {
   const customerId = subscription.customer as string;
 
-  // Find organization by Stripe customer ID
-  const db = await getDb();
-  if (!db) throw new Error('Database not available');
-  
-  const orgSubResults = await db.select().from(organizationSubscriptions)
-    .where(eq(organizationSubscriptions.stripeCustomerId, customerId))
-    .limit(1);
-  
-  const orgSub = orgSubResults[0];
-
-  if (!orgSub) {
-    throw new Error('Organization subscription not found');
-  }
-
-  // Get plan details
-  const planResults = await db.select().from(subscriptionPlans)
-    .where(eq(subscriptionPlans.id, orgSub.planId))
-    .limit(1);
-  
-  const plan = planResults[0];
-
-  if (!plan) {
-    throw new Error('Plan not found');
-  }
-
-  // Update subscription period - get period from first subscription item
-  const subscriptionItem = subscription.items.data[0];
-  if (subscriptionItem) {
-    await db.update(organizationSubscriptions)
+  if (subscription.status !== "active") return { success: false };
+  const connection = await getDb();
+  if (!connection) throw new Error("Database not available");
+  return connection.transaction(async db => {
+    const [sub] = await db
+      .select()
+      .from(organizationSubscriptions)
+      .where(
+        and(
+          eq(organizationSubscriptions.stripeCustomerId, customerId),
+          eq(organizationSubscriptions.stripeSubscriptionId, subscription.id)
+        )
+      )
+      .limit(1)
+      .for("update");
+    if (!sub) throw new Error("Organization subscription not found");
+    const period = subscription.items.data[0];
+    if (!period?.current_period_start || !period.current_period_end)
+      throw new Error("Subscription period missing");
+    const start = new Date(period.current_period_start * 1000)
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " ");
+    if (
+      sub.currentPeriodStart &&
+      sub.currentPeriodStart.replace("T", " ").slice(0, 19) >=
+        start.slice(0, 19)
+    )
+      return { success: true };
+    const [plan] = await db
+      .select()
+      .from(subscriptionPlans)
+      .where(eq(subscriptionPlans.id, sub.planId))
+      .limit(1);
+    if (!plan) throw new Error("Plan not found");
+    await db
+      .update(organizationSubscriptions)
       .set({
-        currentPeriodStart: new Date(subscriptionItem.current_period_start * 1000).toISOString(),
-        currentPeriodEnd: new Date(subscriptionItem.current_period_end * 1000).toISOString(),
-        updatedAt:new Date().toISOString(),
+        currentPeriodStart: start,
+        currentPeriodEnd: new Date(period.current_period_end * 1000)
+          .toISOString()
+          .slice(0, 19)
+          .replace("T", " "),
+        status: "active",
+        trialEndsAt: null,
       })
-      .where(eq(organizationSubscriptions.organizationId, orgSub.organizationId));
-  }
-
-  // Allocate monthly credits
-  await allocateMonthlyCredits(orgSub.organizationId, plan.monthlyCredits);
-
-  return { success: true };
+      .where(eq(organizationSubscriptions.id, sub.id));
+    await allocateMonthlyCredits(db, sub.organizationId, plan.monthlyCredits);
+    return { success: true };
+  });
 }
 
 /**
  * Handle subscription cancellation
  */
-export async function handleSubscriptionCanceled(subscription: Stripe.Subscription) {
+export async function handleSubscriptionCanceled(
+  subscription: Stripe.Subscription
+) {
   const customerId = subscription.customer as string;
 
   // Find organization by Stripe customer ID
   const db = await getDb();
-  if (!db) throw new Error('Database not available');
-  
-  const orgSubResults = await db.select().from(organizationSubscriptions)
-    .where(eq(organizationSubscriptions.stripeCustomerId, customerId))
+  if (!db) throw new Error("Database not available");
+
+  const orgSubResults = await db
+    .select()
+    .from(organizationSubscriptions)
+    .where(
+      and(
+        eq(organizationSubscriptions.stripeCustomerId, customerId),
+        eq(organizationSubscriptions.stripeSubscriptionId, subscription.id)
+      )
+    )
     .limit(1);
-  
+
   const orgSub = orgSubResults[0];
 
   if (!orgSub) {
-    throw new Error('Organization subscription not found');
+    throw new Error("Organization subscription not found");
   }
 
   // Update subscription status
-  await db.update(organizationSubscriptions)
+  await db
+    .update(organizationSubscriptions)
     .set({
-      status: 'cancelled',
-      cancelledAt:new Date().toISOString(),
-      updatedAt:new Date().toISOString(),
+      status: "cancelled",
+      cancelledAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+      updatedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
     })
-    .where(eq(organizationSubscriptions.organizationId, orgSub.organizationId));
+    .where(eq(organizationSubscriptions.id, orgSub.id));
 
   return { success: true };
 }
@@ -314,28 +419,40 @@ export async function handleSubscriptionCanceled(subscription: Stripe.Subscripti
  */
 export async function handlePaymentFailed(invoice: Stripe.Invoice) {
   const customerId = invoice.customer as string;
+  const subscription =
+    invoice.parent?.subscription_details?.subscription ||
+    (invoice as Stripe.Invoice & { subscription?: string }).subscription;
+  if (typeof subscription !== "string") return { success: false };
 
   // Find organization by Stripe customer ID
   const db = await getDb();
-  if (!db) throw new Error('Database not available');
-  
-  const orgSubResults = await db.select().from(organizationSubscriptions)
-    .where(eq(organizationSubscriptions.stripeCustomerId, customerId))
+  if (!db) throw new Error("Database not available");
+
+  const orgSubResults = await db
+    .select()
+    .from(organizationSubscriptions)
+    .where(
+      and(
+        eq(organizationSubscriptions.stripeCustomerId, customerId),
+        eq(organizationSubscriptions.stripeSubscriptionId, subscription)
+      )
+    )
     .limit(1);
-  
+
   const orgSub = orgSubResults[0];
 
   if (!orgSub) {
-    throw new Error('Organization subscription not found');
+    throw new Error("Organization subscription not found");
   }
 
   // Update subscription status to past_due
-  await db.update(organizationSubscriptions)
+  await db
+    .update(organizationSubscriptions)
     .set({
-      status: 'past_due',
-      updatedAt:new Date().toISOString(),
+      status: "past_due",
+      updatedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
     })
-    .where(eq(organizationSubscriptions.organizationId, orgSub.organizationId));
+    .where(eq(organizationSubscriptions.id, orgSub.id));
 
   return { success: true };
 }
@@ -352,16 +469,26 @@ export async function createCreditTopUpCheckout(params: {
   customerEmail?: string;
   userId?: number;
 }) {
-  const { organizationId, credits, amountInCents, successUrl, cancelUrl, customerEmail, userId } = params;
+  const {
+    organizationId,
+    credits,
+    amountInCents,
+    successUrl,
+    cancelUrl,
+    customerEmail,
+    userId,
+  } = params;
 
   // Get existing customer ID if available
   const db = await getDb();
-  if (!db) throw new Error('Database not available');
-  
-  const existingSub = await db.select().from(organizationSubscriptions)
+  if (!db) throw new Error("Database not available");
+
+  const existingSub = await db
+    .select()
+    .from(organizationSubscriptions)
     .where(eq(organizationSubscriptions.organizationId, organizationId))
     .limit(1);
-  
+
   const existingSubRecord = existingSub[0];
 
   // Create top-up record
@@ -369,20 +496,21 @@ export async function createCreditTopUpCheckout(params: {
     organizationId,
     credits,
     amountPaid: amountInCents,
-    currency: 'USD',
-    status: 'pending',
+    currency: "USD",
+    status: "pending",
     purchasedBy: userId ?? null,
   });
-  
-  const topUpId = (topUpResult as any).insertId || 0;
+
+  const topUpId = Number(topUpResult[0].insertId);
+  if (!topUpId) throw new Error("Could not start credit checkout");
 
   const sessionParams: Stripe.Checkout.SessionCreateParams = {
-    mode: 'payment',
-    payment_method_types: ['card'],
+    mode: "payment",
+    payment_method_types: ["card"],
     line_items: [
       {
         price_data: {
-          currency: 'usd',
+          currency: "usd",
           product_data: {
             name: `${credits} AI Credits`,
             description: `Top up your DojoFlow AI credits balance`,
@@ -395,7 +523,7 @@ export async function createCreditTopUpCheckout(params: {
     success_url: successUrl,
     cancel_url: cancelUrl,
     metadata: {
-      type: 'credit_top_up',
+      type: "credit_top_up",
       organizationId: organizationId.toString(),
       credits: credits.toString(),
       topUpId: topUpId.toString(),
@@ -403,7 +531,7 @@ export async function createCreditTopUpCheckout(params: {
   };
 
   // Add customer email if provided
-  if (customerEmail) {
+  if (customerEmail && !existingSubRecord?.stripeCustomerId) {
     sessionParams.customer_email = customerEmail;
   }
 
@@ -415,10 +543,10 @@ export async function createCreditTopUpCheckout(params: {
   const session = await stripe.checkout.sessions.create(sessionParams);
 
   // Update top-up with Stripe session ID
-  await db.update(creditTopUps)
+  await db
+    .update(creditTopUps)
     .set({
-      stripePaymentIntentId: session.payment_intent as string || session.id,
-      updatedAt:new Date().toISOString(),
+      stripePaymentIntentId: session.id,
     })
     .where(eq(creditTopUps.id, topUpId));
 
@@ -432,74 +560,120 @@ export async function createCreditTopUpCheckout(params: {
 /**
  * Handle successful credit top-up payment
  */
-export async function handleCreditTopUpComplete(session: Stripe.Checkout.Session) {
-  const { organizationId, credits, topUpId } = session.metadata as { 
-    organizationId: string; 
-    credits: string; 
+export async function handleCreditTopUpComplete(
+  session: Stripe.Checkout.Session
+) {
+  const { organizationId, credits, topUpId } = session.metadata as {
+    organizationId: string;
+    credits: string;
     topUpId: string;
   };
 
   if (!organizationId || !credits || !topUpId) {
-    throw new Error('Missing metadata in checkout session');
+    throw new Error("Missing metadata in checkout session");
   }
 
-  const db = await getDb();
-  if (!db) throw new Error('Database not available');
-
-  // Update top-up status
-  const now = new Date().toISOString();
-  await db.update(creditTopUps)
-    .set({
-      status: 'completed',
-      completedAt: now,
-      updatedAt: now,
-    })
-    .where(eq(creditTopUps.id, parseInt(topUpId)));
-
-  // Add credits to balance
-  const creditAmount = parseInt(credits);
-  const existingResults = await db.select().from(aiCreditBalance)
-    .where(eq(aiCreditBalance.organizationId, parseInt(organizationId)))
-    .limit(1);
-  
-  const existing = existingResults[0];
-
-  if (existing) {
-    await db.update(aiCreditBalance)
+  if (
+    session.mode !== "payment" ||
+    session.status !== "complete" ||
+    session.payment_status !== "paid"
+  )
+    throw new Error("Payment not confirmed");
+  const connection = await getDb();
+  if (!connection) throw new Error("Database not available");
+  return connection.transaction(async db => {
+    const orgId = Number(organizationId);
+    await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(eq(organizations.id, orgId))
+      .for("update");
+    const [topUp] = await db
+      .select()
+      .from(creditTopUps)
+      .where(
+        and(
+          eq(creditTopUps.id, Number(topUpId)),
+          eq(creditTopUps.organizationId, orgId)
+        )
+      )
+      .limit(1)
+      .for("update");
+    if (
+      !topUp ||
+      !topUp.stripePaymentIntentId ||
+      ![session.id, session.payment_intent].includes(
+        topUp.stripePaymentIntentId
+      ) ||
+      topUp.credits !== Number(credits) ||
+      topUp.amountPaid !== session.amount_total ||
+      topUp.currency.toLowerCase() !== session.currency
+    )
+      throw new Error("Payment does not match the credit purchase");
+    if (topUp.status === "completed")
+      return { success: true, creditsAdded: 0, newBalance: undefined };
+    if (topUp.status !== "pending") throw new Error("Purchase not pending");
+    // Update top-up status
+    const now = new Date().toISOString().slice(0, 19).replace("T", " ");
+    await db
+      .update(creditTopUps)
       .set({
-        balance: existing.balance + creditAmount,
-        totalPurchased: existing.totalPurchased + creditAmount,
-        updatedAt:new Date().toISOString(),
+        status: "completed",
+        completedAt: now,
       })
-      .where(eq(aiCreditBalance.organizationId, parseInt(organizationId)));
-  } else {
-    // Create new balance record
-    await db.insert(aiCreditBalance).values({
+      .where(eq(creditTopUps.id, parseInt(topUpId)));
+
+    // Add credits to balance
+    const creditAmount = parseInt(credits);
+    const existingResults = await db
+      .select()
+      .from(aiCreditBalance)
+      .where(eq(aiCreditBalance.organizationId, parseInt(organizationId)))
+      .limit(1)
+      .for("update");
+
+    const existing = existingResults[0];
+
+    if (existing) {
+      await db
+        .update(aiCreditBalance)
+        .set({
+          balance: existing.balance + creditAmount,
+          totalPurchased: existing.totalPurchased + creditAmount,
+          updatedAt: new Date().toISOString().slice(0, 19).replace("T", " "),
+        })
+        .where(eq(aiCreditBalance.organizationId, parseInt(organizationId)));
+    } else {
+      // Create new balance record
+      await db.insert(aiCreditBalance).values({
+        organizationId: parseInt(organizationId),
+        balance: creditAmount,
+        periodAllowance: 0,
+        periodUsed: 0,
+        totalPurchased: creditAmount,
+        totalUsed: 0,
+      });
+    }
+
+    // Log transaction
+    const newBalance = existing
+      ? existing.balance + creditAmount
+      : creditAmount;
+    await db.insert(aiCreditTransactions).values({
       organizationId: parseInt(organizationId),
-      balance: creditAmount,
-      periodAllowance: 0,
-      periodUsed: 0,
-      totalPurchased: creditAmount,
-      totalUsed: 0,
+      type: "purchase",
+      amount: creditAmount,
+      balanceAfter: newBalance,
+      description: `Credit top-up: ${creditAmount} credits purchased`,
+      metadata: JSON.stringify({
+        topUpId: parseInt(topUpId),
+        sessionId: session.id,
+        amountPaid: session.amount_total,
+      }),
     });
-  }
 
-  // Log transaction
-  const newBalance = existing ? existing.balance + creditAmount : creditAmount;
-  await db.insert(aiCreditTransactions).values({
-    organizationId: parseInt(organizationId),
-    type: 'purchase',
-    amount: creditAmount,
-    balanceAfter: newBalance,
-    description: `Credit top-up: ${creditAmount} credits purchased`,
-    metadata: JSON.stringify({
-      topUpId: parseInt(topUpId),
-      sessionId: session.id,
-      amountPaid: session.amount_total,
-    }),
+    return { success: true, creditsAdded: creditAmount, newBalance };
   });
-
-  return { success: true, creditsAdded: creditAmount, newBalance };
 }
 
 export { stripe };
@@ -516,29 +690,39 @@ export async function createTrialCheckout(params: {
   const { organizationId, successUrl, cancelUrl, customerEmail } = params;
 
   const db = await getDb();
-  if (!db) throw new Error('Database not available');
-  
+  if (!db) throw new Error("Database not available");
+
   // Check if organization already has a Stripe customer ID
-  const existingSub = await db.select().from(organizationSubscriptions)
+  const existingSub = await db
+    .select()
+    .from(organizationSubscriptions)
     .where(eq(organizationSubscriptions.organizationId, organizationId))
     .limit(1);
-  
+
   const existingSubRecord = existingSub[0];
 
+  if (
+    existingSubRecord?.stripeSubscriptionId &&
+    existingSubRecord.status !== "cancelled"
+  )
+    throw new Error(
+      "Manage your existing subscription through the billing portal."
+    );
   const sessionParams: Stripe.Checkout.SessionCreateParams = {
-    mode: 'subscription',
-    payment_method_types: ['card'],
+    mode: "subscription",
+    payment_method_types: ["card"],
     line_items: [
       // Recurring subscription: $49.99/month (charged after 7-day trial)
       {
         price_data: {
-          currency: 'usd',
+          currency: "usd",
           product_data: {
-            name: 'DojoFlow Pro — Monthly',
-            description: '$49.99/month after your 7-day free trial. Cancel anytime.',
+            name: "DojoFlow Pro — Monthly",
+            description:
+              "$49.99/month after your 7-day free trial. Cancel anytime.",
           },
           recurring: {
-            interval: 'month',
+            interval: "month",
           },
           unit_amount: 4999, // $49.99/month
         },
@@ -551,23 +735,23 @@ export async function createTrialCheckout(params: {
       trial_period_days: 7,
       trial_settings: {
         end_behavior: {
-          missing_payment_method: 'cancel',
+          missing_payment_method: "cancel",
         },
       },
       metadata: {
         organizationId: organizationId.toString(),
-        trialType: 'trial_7day',
+        trialType: "trial_7day",
       },
     },
-    payment_method_collection: 'always',
+    payment_method_collection: "always",
     metadata: {
       organizationId: organizationId.toString(),
-      trialType: 'trial_7day',
+      trialType: "trial_7day",
     },
   };
 
   // Add customer email if provided
-  if (customerEmail) {
+  if (customerEmail && !existingSubRecord?.stripeCustomerId) {
     sessionParams.customer_email = customerEmail;
   }
 

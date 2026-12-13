@@ -55,7 +55,7 @@ export async function calculateConsumptionVelocity(itemId: number, days: number 
     .where(
       and(
         eq(stockUsageHistory.itemId, itemId),
-        gte(stockUsageHistory.timestamp, cutoffDate),
+        gte(stockUsageHistory.timestamp, cutoffDate.toISOString().slice(0,19).replace("T"," ")),
         sql`${stockUsageHistory.quantityChange} < 0` // Only count decreases (usage)
       )
     );
@@ -126,7 +126,7 @@ export async function calculateConfidenceScore(itemId: number, days: number = 30
     .where(
       and(
         eq(stockUsageHistory.itemId, itemId),
-        gte(stockUsageHistory.timestamp, cutoffDate),
+        gte(stockUsageHistory.timestamp, cutoffDate.toISOString().slice(0,19).replace("T"," ")),
         sql`${stockUsageHistory.quantityChange} < 0`
       )
     )
@@ -216,7 +216,7 @@ export async function updateReorderAnalytics(itemId: number) {
 /**
  * Get items that need reordering (current stock <= reorder point)
  */
-export async function getReorderSuggestions() {
+export async function getReorderSuggestions(org:number) {
   const db = await getDb();
   if (!db) throw new Error("Database not initialized");
 
@@ -225,6 +225,7 @@ export async function getReorderSuggestions() {
     .from(merchandiseItems)
     .where(
       and(
+        sql`merchandise_items.organization_id = ${org}`,
         eq(merchandiseItems.isActive, 1),
         sql`${merchandiseItems.stockQuantity} IS NOT NULL`,
         sql`${merchandiseItems.reorderPoint} IS NOT NULL`,
@@ -270,7 +271,7 @@ export async function getUsageHistory(itemId: number, days: number = 90) {
     .where(
       and(
         eq(stockUsageHistory.itemId, itemId),
-        gte(stockUsageHistory.timestamp, cutoffDate)
+        gte(stockUsageHistory.timestamp, cutoffDate.toISOString().slice(0,19).replace("T"," "))
       )
     )
     .orderBy(desc(stockUsageHistory.timestamp));
@@ -281,7 +282,7 @@ export async function getUsageHistory(itemId: number, days: number = 90) {
 /**
  * Recalculate reorder analytics for all active items with stock tracking
  */
-export async function recalculateAllReorderPoints() {
+export async function recalculateAllReorderPoints(org:number) {
   const db = await getDb();
   if (!db) throw new Error("Database not initialized");
 
@@ -290,6 +291,7 @@ export async function recalculateAllReorderPoints() {
     .from(merchandiseItems)
     .where(
       and(
+        sql`merchandise_items.organization_id = ${org}`,
         eq(merchandiseItems.isActive, 1),
         sql`${merchandiseItems.stockQuantity} IS NOT NULL`
       )

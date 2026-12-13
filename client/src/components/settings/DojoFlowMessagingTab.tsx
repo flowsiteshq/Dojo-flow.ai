@@ -52,7 +52,7 @@ export function DojoFlowMessagingTab() {
   // SMS Campaigns
   const smsCampaignsQuery = trpc.dojoFlowMessaging.getSMSCampaigns.useQuery();
   const createSMSMutation = trpc.dojoFlowMessaging.createSMSCampaign.useMutation();
-  const sendSMSMutation = trpc.dojoFlowMessaging.sendSMSCampaign.useMutation();
+
 
   const handleInstallDefaults = async () => {
     try {
@@ -477,7 +477,7 @@ export function DojoFlowMessagingTab() {
                     <button
                       onClick={() => {
                         // TODO: Open recipient selection modal
-                        toast.info('SMS sending coming soon');
+                        Promise.resolve().then(() => navigator.clipboard.writeText(campaign.message)).then(() => toast.success('Draft copied')).catch(() => toast.error('Cannot copy on this device. Select the message text instead.'));
                       }}
                       style={{
                         padding: '8px 16px',
@@ -494,7 +494,7 @@ export function DojoFlowMessagingTab() {
                       }}
                     >
                       <Send size={14} />
-                      Send Campaign
+                      Copy draft
                     </button>
                   )}
                 </div>

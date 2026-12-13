@@ -1,5 +1,5 @@
 import { router, protectedProcedure, publicProcedure } from "./_core/trpc";
-import { getUserByOpenId, getDb } from "./db";
+import { getDb } from "./db";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { organizationUsers, organizations, users } from "../drizzle/schema";
@@ -19,54 +19,28 @@ export const authRouter = router({
    */
   getCurrentUser: publicProcedure.query(async ({ ctx }) => {
     if (!ctx.user) return null;
-    const user = await getUserByOpenId(ctx.user.openId);
+    const user = ctx.user;
     
     if (!user) {
       throw new Error("User not found");
     }
 
-    // Get user's primary organization
-    const db = await getDb();
-    let activeOrgId: number | null = null;
-    
-    if (db) {
-      const [primaryOrg] = await db
-        .select({
-          organizationId: organizationUsers.organizationId,
-        })
-        .from(organizationUsers)
-        .where(
-          and(
-            eq(organizationUsers.userId, user.id),
-            eq(organizationUsers.isPrimary, 1)
-          )
-        )
-        .limit(1);
-      
-      if (primaryOrg) {
-        activeOrgId = primaryOrg.organizationId;
-      } else {
-        // If no primary org, get the first organization
-        const [firstOrg] = await db
-          .select({
-            organizationId: organizationUsers.organizationId,
-          })
-          .from(organizationUsers)
-          .where(eq(organizationUsers.userId, user.id))
-          .limit(1);
-        
-        if (firstOrg) {
-          activeOrgId = firstOrg.organizationId;
-        }
-      }
-    }
-
+    const activeOrgId = ctx.currentOrganizationId;
+    const memberships = ctx.db ? await ctx.db.select({
+      id: organizations.id, name: organizations.name, role: organizationUsers.role
+    }).from(organizationUsers).innerJoin(organizations,eq(organizations.id,organizationUsers.organizationId))
+      .where(eq(organizationUsers.userId,user.id)) : [];
     return {
+      organizations: memberships,
       id: user.id,
       openId: user.openId,
       name: user.name,
       email: user.email,
       role: user.role,
+      organizationRole: ctx.organizationRole,
+      globalRole: user.globalRole,
+      phone: user.phone,
+      bio: user.bio,
       photoUrl: user.photoUrl,
       photoUrlSmall: user.photoUrlSmall,
       createdAt: user.createdAt,
@@ -126,7 +100,7 @@ export const authRouter = router({
         currentOrganizationId: input.organizationId,
       };
 
-      ctx.res.cookie("session", JSON.stringify(sessionData), getSessionCookieOptions());
+      ctx.res.cookie("session", JSON.stringify(sessionData), getSessionCookieOptions(ctx.req));
 
       return {
         success: true,
@@ -179,7 +153,7 @@ export const authRouter = router({
         .update(users)
         .set({
           ...(input.name !== undefined && { name: input.name }),
-          ...(input.email !== undefined && { email: input.email }),
+          ...(input.email !== undefined && input.email !== ctx.user.email && { email: input.email, emailVerified: 0 }),
           ...(input.phone !== undefined && { phone: input.phone }),
           ...(input.bio !== undefined && { bio: input.bio }),
           updatedAt:new Date().toISOString(),
@@ -187,7 +161,7 @@ export const authRouter = router({
         .where(eq(users.id, ctx.user.id));
 
       // Fetch updated user
-      const updatedUser = await getUserByOpenId(ctx.user.openId);
+      const [updatedUser] = await db.select().from(users).where(eq(users.id, ctx.user.id)).limit(1);
 
       if (!updatedUser) {
         throw new TRPCError({

@@ -94,7 +94,7 @@ class ErrorBoundary extends Component<Props, State> {
 
             <div className="p-4 w-full rounded bg-muted overflow-auto mb-6">
               <pre className="text-sm text-muted-foreground whitespace-break-spaces">
-                {this.state.error?.message}
+                {import.meta.env.DEV?this.state.error?.message:'Try reloading. If this keeps happening, return to your dashboard.'}
               </pre>
             </div>
 

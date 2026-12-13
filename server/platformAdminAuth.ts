@@ -1,94 +1,38 @@
-/**
- * Platform Admin Authentication
- * Handles login for DojoFlow internal administrators
- */
-
 import { z } from "zod";
 import { router, publicProcedure } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "./db";
 import { users } from "../drizzle/schema";
 import { eq } from "drizzle-orm";
-import * as bcrypt from "bcryptjs";
-
+import bcrypt from "bcryptjs";
+import { issueSession, loginBlocked } from "./auth/localSession";
+import { getSessionCookieOptions } from "./_core/cookies";
+import { COOKIE_NAME } from "@shared/const";
 
 export const platformAdminAuthRouter = router({
-  /**
-   * Platform admin login
-   * Verifies email/password and globalRole = 'platform_admin'
-   */
   login: publicProcedure
-    .input(
-      z.object({
-        email: z.string().email(),
-        password: z.string().min(6),
-      })
-    )
+    .input(z.object({ email: z.string().trim().toLowerCase().max(320).email(), password: z.string().min(1).max(4096) }))
     .mutation(async ({ input, ctx }) => {
+      if (loginBlocked(ctx.req, input.email))
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Too many attempts. Wait 15 minutes." });
       const db = await getDb();
-      if (!db) {
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: "Database unavailable",
-        });
+      if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Sign-in unavailable." });
+      const [user] = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
+      if (
+        !user?.password ||
+        !(await bcrypt.compare(input.password, user.password)) ||
+        user.globalRole !== "platform_admin"
+      ) {
+        throw new TRPCError({ code: "UNAUTHORIZED", message: "Unable to sign in with this administrator account." });
       }
-
-      // Find user by email
-      const [user] = await db
-        .select()
-        .from(users)
-        .where(eq(users.email, input.email));
-
-      if (!user) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Invalid credentials",
-        });
-      }
-
-      // Verify password
-      if (!user.password) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Invalid credentials",
-        });
-      }
-
-      const passwordValid = await bcrypt.compare(input.password, user.password);
-      if (!passwordValid) {
-        throw new TRPCError({
-          code: "UNAUTHORIZED",
-          message: "Invalid credentials",
-        });
-      }
-
-      // Verify platform admin role
-      if (user.globalRole !== "platform_admin") {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Platform admin access required",
-        });
-      }
-
-      // TODO: Implement proper session management for platform admins
-      // For now, just return success
-
-      return {
-        success: true,
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          globalRole: user.globalRole,
-        },
-      };
+      await issueSession(db, user, ctx.req, ctx.res);
+      return { success: true };
     }),
-
-  /**
-   * Platform admin logout
-   */
-  logout: publicProcedure.mutation(async () => {
-    // TODO: Clear session cookie
+  logout: publicProcedure.mutation(({ ctx }) => {
+    const options = getSessionCookieOptions(ctx.req);
+    ctx.res.clearCookie(COOKIE_NAME, options);
+    ctx.res.clearCookie("session", options);
+    ctx.req.session?.destroy?.(() => {});
     return { success: true };
   }),
 });

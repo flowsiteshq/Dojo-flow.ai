@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import { randomBytes } from "node:crypto";
 import { createServer } from "http";
 import net from "net";
 import session from "express-session";
@@ -10,10 +11,11 @@ import { kioskSettingsRouter } from "../kioskSettingsEndpoint";
 import customBackgroundsRouter from "../api.cinematic-backgrounds.js";
 import leadCaptureRouter from "../leadCaptureRouter";
 import locationConfigRouter from "../locationConfigRouter";
-import webhookManagementRouter from "../webhookManagementRouter";
+import { handleLeadWebhook } from "../webhookRouter";
 import storageProxyRouter from "../storageProxyRouter";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
+import { registerStaffDirectory } from "../staffDirectory";
 import { serveStatic, setupVite } from "./vite";
 import { startScheduler } from "../services/scheduler";
 import passport from "../auth/passport";
@@ -159,14 +161,33 @@ async function startServer() {
 
   // Run startup migrations (alter column types if needed)
   await runStartupMigrations();
+  try { await (await import('../growthSchema')).ensureGrowthSchema(); }
+  catch { console.warn('[Migration] Campaign storage unavailable.'); }
+  try { await (await import('../waitQueue')).ensureQueue(); }
+  catch { console.warn('[Migration] Class waitlist storage unavailable.'); }
+  app.disable("x-powered-by");
+  app.use("/api", (_req,res,next) => { res.set("Cache-Control", "private, no-store"); next(); });
+  // Stripe webhook (must be before body parser middleware for raw body)
+  app.post("/api/webhook/stripe", express.raw({ type: 'application/json' }), async (req, res) => {
+    const { handleStripeWebhook } = await import("./stripeWebhook");
+    await handleStripeWebhook(req, res);
+  });
+
+  // FluidPay webhook
+  app.post("/api/webhooks/fluidpay", express.raw({ type: 'application/json' }), async (req, res) => {
+    const { handleFluidPayWebhook } = await import("./fluidpayWebhook");
+    await handleFluidPayWebhook(req, res);
+  });
+
+
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
-  
+
   // Session configuration for passport
   app.use(
     session({
-      secret: process.env.SESSION_SECRET || "dojoflow-secret-change-in-production",
+      secret: process.env.SESSION_SECRET || process.env.JWT_SECRET || randomBytes(32).toString("hex"),
       resave: false,
       saveUninitialized: false,
       cookie: {
@@ -176,41 +197,40 @@ async function startServer() {
       },
     })
   );
-  
+
   // Initialize Passport
   app.use(passport.initialize());
   app.use(passport.session());
-  
+
   // Mount local auth routes (email/password login and registration)
   app.use("/api/auth", localAuthRouter);
   // Mount social auth routes (includes /api/auth/google and /api/auth/google/callback)
   app.use("/api/auth", socialAuthRouter);
   // OAuth callback under /api/oauth/callback - DISABLED (using custom auth only)
   // registerOAuthRoutes(app);
-  
+
   // Logout endpoint under /api/auth/logout
   registerLogoutEndpoint(app);
-  
+
   // Kiosk settings endpoint (bypasses tRPC)
   app.use(kioskSettingsRouter);
-  
+
   // Mount custom backgrounds routes
   app.use("/api/custom-backgrounds", customBackgroundsRouter);
-  
+
   // Mount lead capture routes
   app.use("/api/kai", leadCaptureRouter);
-  
+
   // Mount location config routes
   app.use("/api/location", locationConfigRouter);
-  
-  // Mount webhook management routes
-  app.use("/api/webhook-management", webhookManagementRouter);
-  
+
   // Mount storage proxy for serving S3 images (needed because CloudFront URLs don't have public access)
   app.use("/api/storage-proxy", storageProxyRouter);
-  
+
   // ElevenLabs Text-to-Speech endpoint
   app.post("/api/tts", async (req, res) => {
+    const who=await createContext({req,res,info:{} as any});
+    if(!who.user||!who.currentOrganizationId||who.organizationRole==="read_only"){res.status(403).json({error:"School access required."});return;}
     try {
       const { text, voiceGender } = req.body;
       
@@ -267,206 +287,20 @@ async function startServer() {
       res.status(500).json({ error: "Internal server error" });
     }
   });
-  
+
   // REST API endpoint for subscription credits (for backward compatibility)
   app.get("/api/subscription/credits/balance", async (req, res) => {
     try {
-      // Return mock credit data
-      res.json({
-        current_balance: 10000,
-        monthly_allocation: 15000,
-        usage_this_month: 5000,
-        reset_date: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).toISOString()
-      });
-    } catch (error) {
-      console.error("Credits balance endpoint error:", error);
-      res.status(500).json({ error: "Failed to fetch credit balance" });
-    }
-  });
-  
-  // REST Webhook endpoint for external integrations
-  app.post("/api/webhook/leads/create", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const { leads, webhookKeys } = await import("../../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-      const { notifyNewLead } = await import("../services/notifications");
-      
-      const input = req.body;
-      
-      // Validate required fields
-      if (!input.name) {
-        return res.status(400).json({ error: "Name is required" });
-      }
-      
-      if (!input.email && !input.phone) {
-        return res.status(400).json({ error: "Either email or phone is required" });
-      }
-      
-      const db = await getDb();
-      
-      // Optional API key validation
-      if (input.api_key) {
-        const [keyRecord] = await db
-          .select()
-          .from(webhookKeys)
-          .where(eq(webhookKeys.apiKey, input.api_key))
-          .limit(1);
-        
-        if (!keyRecord) {
-          return res.status(401).json({ error: "Invalid API key" });
-        }
-        
-        if (!keyRecord.isActive) {
-          return res.status(401).json({ error: "API key is inactive" });
-        }
-        
-        // Update usage stats
-        await db
-          .update(webhookKeys)
-          .set({
-            lastUsedAt:new Date().toISOString(),
-            usageCount: keyRecord.usageCount + 1,
-          })
-          .where(eq(webhookKeys.id, keyRecord.id));
-      }
-      
-      // Parse name into firstName and lastName
-      const nameParts = input.name.trim().split(/\s+/);
-      const firstName = nameParts[0];
-      const lastName = nameParts.slice(1).join(" ") || firstName;
-      
-      // Check for duplicate leads (by email)
-      if (input.email) {
-        const [existingLead] = await db
-          .select()
-          .from(leads)
-          .where(eq(leads.email, input.email))
-          .limit(1);
-        
-        if (existingLead) {
-          // Update existing lead
-          await db
-            .update(leads)
-            .set({
-              firstName,
-              lastName,
-              phone: input.phone || existingLead.phone,
-              source: input.source || existingLead.source,
-              message: input.message,
-              utmSource: input.utm_source,
-              utmMedium: input.utm_medium,
-              utmCampaign: input.utm_campaign,
-              utmContent: input.utm_content,
-              utmTerm: input.utm_term,
-              updatedAt:new Date().toISOString(),
-            })
-            .where(eq(leads.id, existingLead.id));
-          
-          return res.json({
-            success: true,
-            lead_id: existingLead.id,
-            message: "Lead updated successfully",
-          });
-        }
-      }
-      
-      // Create new lead
-      const [newLead] = await db
-        .insert(leads)
-        .values({
-          firstName,
-          lastName,
-          email: input.email || null,
-          phone: input.phone || null,
-          source: input.source || "Website Form",
-          message: input.message || null,
-          utmSource: input.utm_source || null,
-          utmMedium: input.utm_medium || null,
-          utmCampaign: input.utm_campaign || null,
-          utmContent: input.utm_content || null,
-          utmTerm: input.utm_term || null,
-          status: "New Lead",
-        })
-        .$returningId();
-      
-      // Trigger notifications asynchronously
-      notifyNewLead({
-        id: newLead.id,
-        firstName,
-        lastName,
-        email: input.email,
-        phone: input.phone,
-        source: input.source || "Website Form",
-      }).catch(err => {
-        console.error('[Webhook] Notification error:', err);
-      });
-      
-      return res.json({
-        success: true,
-        lead_id: newLead.id,
-        message: "Lead created successfully",
-      });
-    } catch (error) {
-      console.error('[Webhook] Error:', error);
-      return res.status(500).json({ error: "Internal server error" });
-    }
-  });
-  
-  // One-time migration endpoint to add missing columns to classes table
-  app.post("/api/admin/migrate-classes", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      // Use raw SQL via the underlying pool
-      const pool = (db as any).session?.client;
-      if (!pool) {
-        return res.status(500).json({ error: "Cannot access raw pool" });
-      }
-      
-      const results: string[] = [];
-      const columnsToAdd = [
-        { name: 'startTime', sql: 'ALTER TABLE classes ADD COLUMN startTime VARCHAR(10) NULL' },
-        { name: 'endTime', sql: 'ALTER TABLE classes ADD COLUMN endTime VARCHAR(10) NULL' },
-        { name: 'location_id', sql: 'ALTER TABLE classes ADD COLUMN location_id INT NULL' },
-        { name: 'start_date', sql: 'ALTER TABLE classes ADD COLUMN start_date DATE NULL' },
-        { name: 'end_date', sql: 'ALTER TABLE classes ADD COLUMN end_date DATE NULL' },
-        { name: 'duration_minutes', sql: 'ALTER TABLE classes ADD COLUMN duration_minutes INT NOT NULL DEFAULT 60' },
-        { name: 'recurring_pattern', sql: "ALTER TABLE classes ADD COLUMN recurring_pattern ENUM('weekly','biweekly','monthly','one_time') DEFAULT 'weekly'" },
-        { name: 'class_notes', sql: 'ALTER TABLE classes ADD COLUMN class_notes TEXT NULL' },
-      ];
-      
-      // Check existing columns
-      const [descRows] = await pool.execute('DESCRIBE classes');
-      const existingCols = descRows.map((r: any) => r.Field);
-      
-      for (const col of columnsToAdd) {
-        if (!existingCols.includes(col.name)) {
-          try {
-            await pool.execute(col.sql);
-            results.push(`Added: ${col.name}`);
-          } catch (e: any) {
-            results.push(`Error adding ${col.name}: ${e.message}`);
-          }
-        } else {
-          results.push(`Already exists: ${col.name}`);
-        }
-      }
-      
-      // Verify final state
-      const [finalRows] = await pool.execute('DESCRIBE classes');
-      const finalCols = finalRows.map((r: any) => r.Field);
-      res.json({ success: true, results, finalColumns: finalCols });
-    } catch (e: any) {
-      res.status(500).json({ error: e.message });
-    }
+      const ctx = await createContext({req,res} as any);
+      if (!ctx.user || !ctx.currentOrganizationId) return res.status(401).json({error:"Sign in to a school."});
+      const balance = await appRouter.createCaller(ctx).credits.getBalance();
+      return res.json({current_balance: balance.creditsRemaining, monthly_allocation: balance.planAllowance,
+        usage_this_month: balance.creditsUsed, reset_date: balance.renewalDate});
+    } catch { return res.status(503).json({error:"Credit balance unavailable."}); }
   });
 
-  // Health check endpoint
+  app.post("/api/webhook/leads/create", handleLeadWebhook);
+
   app.get("/api/webhook/health", (req, res) => {
     res.json({
       status: "ok",
@@ -475,491 +309,54 @@ async function startServer() {
       version: "9d00f08-tidb-fix",
     });
   });
-  
-  // Staff members REST API endpoint
-  app.get("/api/staff", async (req, res) => {
+
+  registerStaffDirectory(app);
+
+  // Keep legacy clients on the same authorization, tenant boundaries,
+  // validation and derived counts as the class workspace.
+  const classApi: import("express").RequestHandler = async (req, res) => {
     try {
-      const { getDb } = await import("../db");
-      const { teamMembers } = await import("../../drizzle/schema");
-      const { eq, and, isNull, or } = await import("drizzle-orm");
-      const { parse: parseCookieHeader } = await import("cookie");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
+      const ctx = await createContext({req,res,info: {} as any});
+      const caller = appRouter.createCaller(ctx).classes;
+      if (req.method === "GET" || req.method === "HEAD") {
+        const rows = await caller.getAll();
+        res.json(rows.map(c => ({...c, day_of_week:c.dayOfWeek, schedule:c.dayOfWeek,
+          type:c.program, start_time:c.startTime, end_time:c.endTime})));
+        return;
       }
-      
-      // Get organization ID from session cookie
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
+      const id = Number(req.params.id);
+      if (req.method === "DELETE") {
+        res.json(await caller.delete({id}));
+        return;
       }
-      
-      // SECURITY: Require organization ID for multi-tenancy - no org = empty list
-      if (!organizationId) {
-        console.log('[/api/staff] No organization ID found, returning empty list for data isolation');
-        return res.json([]);
-      }
-      
-      const staff = await db.select().from(teamMembers).where(
-        and(
-          eq(teamMembers.isActive, 1),
-          eq(teamMembers.organizationId, organizationId)
-        )
-      );
-      
-      // Transform to match expected format
-      const transformedStaff = staff.map(s => ({
-        id: s.id,
-        first_name: s.name.split(' ')[0],
-        last_name: s.name.split(' ').slice(1).join(' ') || '',
-        email: s.email,
-        phone: s.phone,
-        role: s.role.charAt(0).toUpperCase() + s.role.slice(1).replace('_', ' '),
-        bio: s.focusAreas ? JSON.parse(s.focusAreas).join(', ') : '',
-        photo_url: s.photoUrl || '',
-        addressAs: s.addressAs,
-        organizationId: s.organizationId,
-      }));
-      
-      res.json(transformedStaff);
+      const body = req.body ?? {};
+      const data = {...body, program:body.program ?? body.type, dayOfWeek:body.dayOfWeek ?? body.schedule,
+        notes:body.notes ?? body.description, startTime:body.startTime ?? body.start_time, endTime:body.endTime ?? body.end_time};
+      if (req.method === "POST") res.status(201).json(await caller.create(data));
+      else res.json(await caller.update({...data,id}));
     } catch (error) {
-      console.error("Staff endpoint error:", error);
-      res.status(500).json({ error: "Failed to fetch staff members" });
+      const { getHTTPStatusCodeFromError } = await import("@trpc/server/http");
+      const { TRPCError } = await import("@trpc/server");
+      const status = error instanceof TRPCError ? getHTTPStatusCodeFromError(error) : 500;
+      res.status(status).json({error: status >= 500 ? "Unable to process class request" :
+        status === 400 ? "Check class details and try again" : (error as Error).message});
     }
-  });
-  
-  // Staff POST endpoint - create new staff member
-  app.post("/api/staff", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const { teamMembers } = await import("../../drizzle/schema");
-      const { parse: parseCookieHeader } = await import("cookie");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      // Get organization ID from session cookie
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
-      }
-      
-      const { first_name, last_name, email, phone, role, bio, photo_url } = req.body;
-      const fullName = `${first_name || ''} ${last_name || ''}`.trim() || 'Staff Member';
-      
-      // Map frontend role to schema role
-      const roleMap: Record<string, string> = {
-        'Instructor': 'instructor',
-        'Manager': 'manager',
-        'Front Desk': 'front_desk',
-        'Coach': 'coach',
-        'Trainer': 'trainer',
-        'Assistant': 'assistant',
-        'Owner': 'owner',
-      };
-      const schemaRole = roleMap[role] || 'instructor';
-      
-      const result = await db.insert(teamMembers).values({
-        name: fullName,
-        role: schemaRole as any,
-        email: email || null,
-        phone: phone || null,
-        focusAreas: bio ? JSON.stringify([bio]) : null,
-        photoUrl: photo_url || null,
-        organizationId: organizationId,
-        isActive: 1,
-      });
-      
-      res.status(201).json({ success: true, id: result[0].insertId });
-    } catch (error) {
-      console.error("Create staff endpoint error:", error);
-      res.status(500).json({ error: "Failed to create staff member" });
-    }
-  });
-  
-  // Staff PUT endpoint - update staff member
-  app.put("/api/staff/:id", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const { teamMembers } = await import("../../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      const staffId = parseInt(req.params.id);
-      const { first_name, last_name, email, phone, role, bio, photo_url } = req.body;
-      
-      const updateData: Record<string, any> = {};
-      
-      if (first_name !== undefined || last_name !== undefined) {
-        updateData.name = `${first_name || ''} ${last_name || ''}`.trim();
-      }
-      if (email !== undefined) updateData.email = email || null;
-      if (phone !== undefined) updateData.phone = phone || null;
-      if (photo_url !== undefined) updateData.photoUrl = photo_url || null;
-      if (bio !== undefined) updateData.focusAreas = bio ? JSON.stringify([bio]) : null;
-      
-      if (role !== undefined) {
-        const roleMap: Record<string, string> = {
-          'Instructor': 'instructor',
-          'Manager': 'manager',
-          'Front Desk': 'front_desk',
-          'Coach': 'coach',
-          'Trainer': 'trainer',
-          'Assistant': 'assistant',
-          'Owner': 'owner',
-        };
-        updateData.role = roleMap[role] || 'instructor';
-      }
-      
-      await db.update(teamMembers).set(updateData).where(eq(teamMembers.id, staffId));
-      
-      res.json({ success: true });
-    } catch (error) {
-      console.error("Update staff endpoint error:", error);
-      res.status(500).json({ error: "Failed to update staff member" });
-    }
-  });
-  
-  // Staff DELETE endpoint - delete staff member
-  app.delete("/api/staff/:id", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const { teamMembers } = await import("../../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      const staffId = parseInt(req.params.id);
-      await db.delete(teamMembers).where(eq(teamMembers.id, staffId));
-      
-      res.json({ success: true });
-    } catch (error) {
-      console.error("Delete staff endpoint error:", error);
-      res.status(500).json({ error: "Failed to delete staff member" });
-    }
-  });
-  
-  // Classes REST API endpoints
-  app.get("/api/classes", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const { classes, classEnrollments } = await import("../../drizzle/schema");
-      const { eq, sql, and } = await import("drizzle-orm");
-      const { parse: parseCookieHeader } = await import("cookie");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      // Get organization ID from session cookie for multi-tenancy
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
-      }
-      
-      // SECURITY: Require organization ID for multi-tenancy - no org = empty list
-      if (!organizationId) {
-        console.log('[/api/classes] No organization ID found, returning empty list for data isolation');
-        return res.json([]);
-      }
-      
-      const allClasses = await db.select().from(classes).where(
-        and(eq(classes.isActive, 1), eq(classes.organizationId, organizationId))
-      );
-      
-      // Get enrollment counts for all classes from class_enrollments table
-      const enrollmentCounts = await db
-        .select({
-          classId: classEnrollments.classId,
-          count: sql<number>`COUNT(*)`
-        })
-        .from(classEnrollments)
-        .where(eq(classEnrollments.status, 'active'))
-        .groupBy(classEnrollments.classId);
-      
-      // Create a map of classId -> enrollment count
-      const enrollmentMap = new Map(enrollmentCounts.map(e => [e.classId, e.count]));
-      
-      // Transform to match expected format with dynamic enrollment counts
-      const transformedClasses = allClasses.map(c => ({
-        id: c.id,
-        name: c.name,
-        time: c.time,
-        enrolled: enrollmentMap.get(c.id) || 0, // Use dynamic count from class_enrollments
-        capacity: c.capacity,
-        instructor: c.instructor,
-        instructorId: c.instructorId,
-        day_of_week: c.dayOfWeek,
-        dayOfWeek: c.dayOfWeek,   // camelCase for OverallSchedule component
-        schedule: c.dayOfWeek,
-        startTime: c.startTime,   // 24h format for OverallSchedule grid placement
-        endTime: c.endTime,
-        start_time: c.startTime,  // snake_case alias
-        end_time: c.endTime,
-        type: c.program, // Program/type of class
-        program: c.program,
-        level: c.level,
-        room: c.room,
-        isActive: c.isActive,
-        createdAt: c.createdAt,
-      }));
-      
-      console.log(`[Classes API] Fetched ${transformedClasses.length} classes`);
-      res.json(transformedClasses);
-    } catch (error) {
-      console.error("Classes endpoint error:", error);
-      res.status(500).json({ error: "Failed to fetch classes" });
-    }
-  });
-  
-  app.post("/api/classes", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const { classes } = await import("../../drizzle/schema");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      const { name, type, level, instructor, instructorId, schedule, time, room, capacity, ageMin, ageMax, monthlyCost, description, enrolled, startTime, endTime } = req.body;
-      
-      // Get organization ID from session cookie for multi-tenancy
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const { parse: parseCookieHeader } = await import('cookie');
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
-      }
-      
-      console.log(`[Classes API] Creating class:`, { name, type, level, instructor, schedule, time, organizationId });
-      
-      if (!organizationId) {
-        return res.status(401).json({ error: 'Organization context required' });
-      }
-      
-      // Parse startTime and endTime from the time string if not provided directly
-      let parsedStartTime = startTime || null;
-      let parsedEndTime = endTime || null;
-      if (!parsedStartTime && time) {
-        // Parse from "4:30 PM - 5:00 PM" format
-        const parseTimeTo24h = (t: string) => {
-          const match = t.trim().match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
-          if (!match) return null;
-          let h = parseInt(match[1]);
-          const m = match[2];
-          const p = match[3].toUpperCase();
-          if (p === 'PM' && h !== 12) h += 12;
-          if (p === 'AM' && h === 12) h = 0;
-          return `${h.toString().padStart(2, '0')}:${m}`;
-        };
-        const parts = time.split(' - ');
-        if (parts.length === 2) {
-          parsedStartTime = parseTimeTo24h(parts[0]);
-          parsedEndTime = parseTimeTo24h(parts[1]);
-        }
-      }
-      
-      const result = await db.insert(classes).values({
-        name: name || 'New Class',
-        time: time || '',
-        enrolled: enrolled || 0,
-        capacity: capacity || 15,
-        instructor: instructor || null,
-        instructorId: instructorId || null,
-        dayOfWeek: schedule || null,
-        startTime: parsedStartTime,
-        endTime: parsedEndTime,
-        program: type || null,
-        level: level || null,
-        room: room || null,
-        organizationId: organizationId,
-        isActive: 1,
-      });
-      
-      const insertedId = result[0].insertId;
-      console.log(`[Classes API] Created class with ID: ${insertedId}`);
-      
-      res.status(201).json({ 
-        success: true, 
-        id: insertedId,
-        message: 'Class created successfully' 
-      });
-    } catch (error) {
-      console.error("Create class endpoint error:", error);
-      res.status(500).json({ error: "Failed to create class" });
-    }
-  });
-  
-  app.put("/api/classes/:id", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const { classes } = await import("../../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      const classId = parseInt(req.params.id);
-      const { name, type, level, instructor, instructorId, schedule, time, room, capacity, ageMin, ageMax, monthlyCost, description, enrolled } = req.body;
-      
-      console.log(`[Classes API] Updating class ${classId}:`, { name, time, schedule });
-      
-      await db.update(classes)
-        .set({
-          name: name || undefined,
-          time: time || undefined,
-          enrolled: enrolled !== undefined ? enrolled : undefined,
-          capacity: capacity || undefined,
-          instructor: instructor || undefined,
-          instructorId: instructorId || undefined,
-          dayOfWeek: schedule || undefined,
-        })
-        .where(eq(classes.id, classId));
-      
-      console.log(`[Classes API] Updated class ${classId}`);
-      res.json({ success: true, message: 'Class updated successfully' });
-    } catch (error) {
-      console.error("Update class endpoint error:", error);
-      res.status(500).json({ error: "Failed to update class" });
-    }
-  });
-  
-  app.delete("/api/classes/:id", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const { classes } = await import("../../drizzle/schema");
-      const { eq } = await import("drizzle-orm");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      const classId = parseInt(req.params.id);
-      
-      // Soft delete by setting isActive to 0
-      await db.update(classes)
-        .set({ isActive: 0 })
-        .where(eq(classes.id, classId));
-      
-      console.log(`[Classes API] Deleted class ${classId}`);
-      res.json({ success: true, message: 'Class deleted successfully' });
-    } catch (error) {
-      console.error("Delete class endpoint error:", error);
-      res.status(500).json({ error: "Failed to delete class" });
-    }
-  });
-  
-  // Staff stats REST API endpoint
-  app.get("/api/staff/stats", async (req, res) => {
-    try {
-      const { getDb } = await import("../db");
-      const { teamMembers } = await import("../../drizzle/schema");
-      const { eq, and, sql } = await import("drizzle-orm");
-      const { parse: parseCookieHeader } = await import("cookie");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      // Get organization ID from session cookie
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
-      }
-      
-      // SECURITY: Require organization ID for multi-tenancy - no org = zero counts
-      if (!organizationId) {
-        console.log('[/api/staff/stats] No organization ID found, returning zeros for data isolation');
-        return res.json({
-          total_staff: 0,
-          instructors: 0,
-          assistants: 0,
-          admin_staff: 0,
-        });
-      }
-      
-      const staff = await db.select().from(teamMembers).where(
-        and(
-          eq(teamMembers.isActive, 1),
-          eq(teamMembers.organizationId, organizationId)
-        )
-      );
-      
-      const stats = {
-        total_staff: staff.length,
-        instructors: staff.filter(s => s.role === 'instructor' || s.role === 'coach' || s.role === 'trainer').length,
-        assistants: staff.filter(s => s.role === 'assistant').length,
-        admin_staff: staff.filter(s => s.role === 'manager' || s.role === 'front_desk' || s.role === 'owner').length,
-      };
-      
-      res.json(stats);
-    } catch (error) {
-      console.error("Staff stats endpoint error:", error);
-      res.status(500).json({ error: "Failed to fetch staff stats" });
-    }
-  });
-  
+  };
+  app.get("/api/classes",classApi);
+  app.post("/api/classes",classApi);
+  app.put("/api/classes/:id",classApi);
+  app.delete("/api/classes/:id",classApi);
+
   // Students REST API endpoints
+  app.use("/api/students", async (req,res,next)=>{
+    try {
+      const ctx = await createContext({req,res} as any);
+      if (!ctx.user || !ctx.currentOrganizationId) return res.status(401).json({error:"Sign in to a school."});
+      if (req.method !== "GET" && (ctx.organizationRole==="read_only" || (req.method === "DELETE" && !["owner","admin"].includes(ctx.organizationRole||"")))) return res.status(403).json({error:"Insufficient school permissions."});
+      res.locals.schoolId = ctx.currentOrganizationId;
+      next();
+    } catch { return res.status(503).json({error:"School access unavailable."}); }
+  });
   app.get("/api/students", async (req, res) => {
     try {
       const { getDb } = await import("../db");
@@ -973,19 +370,7 @@ async function startServer() {
       }
       
       // Get organization ID from session cookie for multi-tenancy
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
-      }
+      const organizationId: number = res.locals.schoolId;
       
       // SECURITY: Require organization ID for multi-tenancy - no org = empty list
       if (!organizationId) {
@@ -1029,7 +414,7 @@ async function startServer() {
       res.status(500).json({ error: "Failed to fetch students" });
     }
   });
-  
+
   app.get("/api/students/stats", async (req, res) => {
     try {
       const { getDb } = await import("../db");
@@ -1043,19 +428,7 @@ async function startServer() {
       }
       
       // Get organization ID from session cookie for multi-tenancy
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
-      }
+      const organizationId: number = res.locals.schoolId;
       
       // SECURITY: Require organization ID for multi-tenancy - no org = zero counts
       if (!organizationId) {
@@ -1085,7 +458,7 @@ async function startServer() {
       res.status(500).json({ error: "Failed to fetch stats" });
     }
   });
-  
+
   app.post("/api/students", async (req, res) => {
     try {
       const { getDb } = await import("../db");
@@ -1098,19 +471,7 @@ async function startServer() {
       }
       
       // Get organization ID from session cookie
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
-      }
+      const organizationId: number = res.locals.schoolId;
       
       // Require organization ID for multi-tenancy
       if (!organizationId) {
@@ -1163,7 +524,7 @@ async function startServer() {
       res.status(500).json({ error: "Failed to create student" });
     }
   });
-  
+
   app.put("/api/students/:id", async (req, res) => {
     try {
       const { getDb } = await import("../db");
@@ -1178,19 +539,7 @@ async function startServer() {
       }
       
       // Get organization ID from session cookie for multi-tenancy
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
-      }
+      const organizationId: number = res.locals.schoolId;
       
       // SECURITY: Require organization ID for multi-tenancy
       if (!organizationId) {
@@ -1220,7 +569,7 @@ async function startServer() {
       }
       if (email !== undefined) updateData.email = email || null;
       if (phone !== undefined) updateData.phone = phone || null;
-      if (date_of_birth !== undefined) updateData.dateOfBirth = date_of_birth ? new Date(date_of_birth) : null;
+      if (date_of_birth !== undefined) updateData.dateOfBirth = date_of_birth ? new Date(date_of_birth).toISOString().slice(0,19).replace("T"," ") : null;
       if (belt_rank !== undefined) updateData.beltRank = belt_rank || null;
       if (status !== undefined) updateData.status = status || 'Active';
       if (membership_status !== undefined) updateData.membershipStatus = membership_status || null;
@@ -1252,7 +601,7 @@ async function startServer() {
         }
       }
       
-      await db.update(students).set(updateData).where(eq(students.id, studentId));
+      await db.update(students).set(updateData).where(and(eq(students.id,studentId),eq(students.organizationId,organizationId)));
       
       res.json({ success: true });
     } catch (error) {
@@ -1260,71 +609,20 @@ async function startServer() {
       res.status(500).json({ error: "Failed to update student" });
     }
   });
-  
+
   app.delete("/api/students/:id", async (req, res) => {
     try {
-      const { getDb } = await import("../db");
-      const { students } = await import("../../drizzle/schema");
-      const { eq, and } = await import("drizzle-orm");
-      const { parse: parseCookieHeader } = await import("cookie");
-      
-      const db = await getDb();
-      if (!db) {
-        return res.status(500).json({ error: "Database not available" });
-      }
-      
-      // Get organization ID from session cookie for multi-tenancy
-      let organizationId: number | null = null;
-      const cookieHeader = req.headers.cookie;
-      if (cookieHeader) {
-        const cookies = parseCookieHeader(cookieHeader);
-        if (cookies.session) {
-          try {
-            const sessionData = JSON.parse(cookies.session);
-            organizationId = sessionData.currentOrganizationId || null;
-          } catch (e) {
-            // Invalid session data, ignore
-          }
-        }
-      }
-      
-      // SECURITY: Require organization ID for multi-tenancy
-      if (!organizationId) {
-        return res.status(403).json({ error: "No organization found. Please log in again." });
-      }
-      
-      const studentId = parseInt(req.params.id);
-      
-      // SECURITY: Verify student belongs to user's organization before deleting
-      const [existingStudent] = await db.select().from(students).where(
-        and(eq(students.id, studentId), eq(students.organizationId, organizationId))
-      );
-      
-      if (!existingStudent) {
-        return res.status(404).json({ error: "Student not found or access denied" });
-      }
-      
-      await db.delete(students).where(and(eq(students.id, studentId), eq(students.organizationId, organizationId)));
-      
-      res.json({ success: true });
-    } catch (error) {
-      console.error("Delete student endpoint error:", error);
-      res.status(500).json({ error: "Failed to delete student" });
+      const ctx = await createContext({req,res,info:{} as any});
+      const result = await appRouter.createCaller(ctx).students.delete({id:Number(req.params.id)});
+      res.json(result);
+    } catch(error) {
+      const { getHTTPStatusCodeFromError } = await import("@trpc/server/http");
+      const { TRPCError } = await import("@trpc/server");
+      const status = error instanceof TRPCError ? getHTTPStatusCodeFromError(error) : 500;
+      res.status(status).json({error:status >= 500 ? "Unable to archive student" : (error as Error).message});
     }
   });
-  
-  // Stripe webhook (must be before body parser middleware for raw body)
-  app.post("/api/webhook/stripe", express.raw({ type: 'application/json' }), async (req, res) => {
-    const { handleStripeWebhook } = await import("./stripeWebhook");
-    await handleStripeWebhook(req, res);
-  });
-  
-  // FluidPay webhook
-  app.post("/api/webhooks/fluidpay", express.raw({ type: 'application/json' }), async (req, res) => {
-    const { handleFluidPayWebhook } = await import("./fluidpayWebhook");
-    await handleFluidPayWebhook(req, res);
-  });
-  
+
   // tRPC API (must be BEFORE Vite/static setup so it's not caught by catch-all)
   app.use(
     "/api/trpc",
@@ -1333,7 +631,7 @@ async function startServer() {
       createContext,
     })
   );
-  
+
   // development mode uses Vite, production mode uses static files
   if (process.env.NODE_ENV === "development") {
     await setupVite(app, server);

@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { billingOwnerProcedure as manageSchool } from "./commerceAccess";
 import { router, orgScopedProcedure } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
 import { getSchoolProfile, upsertSchoolProfile, updateSchoolLogo } from "./schoolProfileDb";
 
 // Validation schema for school profile
 const schoolProfileSchema = z.object({
-  schoolName: z.string().min(1, "School name is required").max(255),
+  schoolName: z.string().trim().min(1, "School name is required").max(255),
   displayName: z.string().max(255).optional().nullable(),
   tagline: z.string().max(500).optional().nullable(),
   phone: z.string().max(50).optional().nullable(),
@@ -49,7 +50,7 @@ export const schoolProfileRouter = router({
   /**
    * Update the current organization's school profile
    */
-  upsert: orgScopedProcedure
+  upsert: manageSchool
     .input(schoolProfileSchema)
     .mutation(async ({ ctx, input }) => {
       try {
@@ -66,7 +67,7 @@ export const schoolProfileRouter = router({
         console.error("[SchoolProfile] Error upserting profile:", error);
         throw new TRPCError({
           code: "INTERNAL_SERVER_ERROR",
-          message: error.message || "Failed to save school profile",
+          message: "Failed to save school profile. Check the time zone and try again.",
         });
       }
     }),
@@ -74,7 +75,7 @@ export const schoolProfileRouter = router({
   /**
    * Update logo URL for the school profile
    */
-  updateLogo: orgScopedProcedure
+  updateLogo: manageSchool
     .input(z.object({
       type: z.enum(["light", "dark", "icon-light", "icon-dark"]),
       url: z.string().nullable(),
@@ -99,14 +100,15 @@ export const schoolProfileRouter = router({
   /**
    * Update chat customization settings
    */
-  updateChatSettings: orgScopedProcedure
+  updateChatSettings: manageSchool
     .input(z.object({
       chatUseFullLogo: z.boolean(),
       chatWelcomeMessage: z.string().nullable(),
     }))
     .mutation(async ({ ctx, input }) => {
       try {
-        const { db } = await import("./db");
+        const db = ctx.db;
+        if (!db) throw new Error("School unavailable");
         const { schoolProfiles } = await import("../drizzle/schema");
         const { eq } = await import("drizzle-orm");
 

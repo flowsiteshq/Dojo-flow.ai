@@ -11,7 +11,7 @@ const GROUPS:{id:OrbitStatus;label:string;description:string}[]=[
 ];
 const ENGAGEMENT_ICONS = {call:Phone,sms:MessageSquare,email:Mail,meeting:Calendar,note:FileText,task:CheckSquare,status_change:ArrowRight};
 type Point={x:number;y:number};
-export default function LeadOrbit({leads,onLeadClick,onAddLead,activityUnavailable=false}:{leads:OrbitLead[];activityUnavailable?:boolean;onLeadClick:(lead:OrbitLead)=>void;onAddLead:()=>void}) {
+export default function LeadOrbit({leads,onLeadClick,onAddLead,activityUnavailable=false,suspended=false}:{suspended?:boolean;leads:OrbitLead[];activityUnavailable?:boolean;onLeadClick:(lead:OrbitLead)=>void;onAddLead:()=>void}) {
  const model=useMemo(()=>buildOrbit(leads),[leads]);
  const [filter,setFilter]=useState<OrbitStatus|"all">("all");
  const [zoom,setZoom]=useState(1);
@@ -31,8 +31,8 @@ export default function LeadOrbit({leads,onLeadClick,onAddLead,activityUnavailab
  const hover=useRef<number|null>(null);
  const pointers=useRef(new Map<number,Point>());
  const drag=useRef({distance:0,pinch:false});
- const latest=useRef({model,filter,paused,showRoster,showEngagements});
- latest.current={model,filter,paused,showRoster,showEngagements};
+ const latest=useRef({model,filter,paused,showRoster,showEngagements,suspended});
+ latest.current={model,filter,paused,showRoster,showEngagements,suspended};
  const frameRef=useRef(0);
  const setHover=(id:number|null)=>{if(hover.current!==id){hover.current=id;setHovered(id);}};
  const changeZoom=useCallback((factor:number,anchor?:Point)=>{
@@ -88,7 +88,7 @@ export default function LeadOrbit({leads,onLeadClick,onAddLead,activityUnavailab
   observer?.observe(el);window.addEventListener("resize",resize);resize();
   const draw=(now:number)=>{
    if(!active)return;frameRef.current=requestAnimationFrame(draw);
-   if(document.hidden){last=now;return;}
+   if(document.hidden||latest.current.suspended){last=now;return;}
    if(now-lastDraw<1000/30)return;
    const dt=Math.min(.08,(now-last)/1000);last=now;lastDraw=now;
    const l=latest.current;

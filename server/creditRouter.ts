@@ -4,7 +4,7 @@
  * tRPC procedures for credit balance checks and consumption
  */
 
-import { router, protectedProcedure } from "./_core/trpc";
+import { router, protectedProcedure, orgScopedProcedure } from "./_core/trpc";
 import { z } from "zod";
 import {
   checkSufficientBalance,
@@ -17,11 +17,17 @@ import {
 import { getCreditTransactions } from "./subscriptionDb";
 import { getManusCredits, getManusAddCreditsUrl } from "./_core/manusCredits";
 
+import {TRPCError} from "@trpc/server";
+const platformCredits=orgScopedProcedure.use(({ctx,next})=>{
+  if(ctx.user.globalRole!=="platform_admin")throw new TRPCError({code:"FORBIDDEN",message:"Platform access required."});
+  return next({ctx});
+});
 export const creditRouter = router({
   /**
    * Get real Manus platform credit balance from the Forge API
    */
-  getManusBalance: protectedProcedure.query(async () => {
+  getManusBalance: protectedProcedure.query(async ({ctx}) => {
+    if(ctx.user.globalRole!=="platform_admin")return {available:false,freeCredits:0,monthlyCredits:0,monthlyCreditsUsed:0,monthlyCreditsTotal:0,dailyRefreshCredits:0,dailyRefreshLimit:0,totalAvailable:0,addCreditsUrl:""};
     const balance = await getManusCredits();
     return {
       available: balance !== null,
@@ -45,8 +51,9 @@ export const creditRouter = router({
       // Return empty balance for users without an organization (new accounts)
       return {
         creditsRemaining: 0,
-        totalCredits: 0,
-        usedCredits: 0,
+        planAllowance: 0,
+        creditsUsed: 0,
+        renewalDate: null,
         warningLevel: 'none' as const,
         thresholds: CREDIT_THRESHOLDS,
       };
@@ -108,12 +115,12 @@ export const creditRouter = router({
   /**
    * Deduct credits for an operation (internal use)
    */
-  deduct: protectedProcedure
+  deduct: platformCredits
     .input(z.object({
-      amount: z.number().min(0),
-      taskType: z.enum(['kai_chat', 'sms', 'email', 'phone_call', 'voice_synthesis', 'image_generation', 'data_extraction']),
+      amount: z.number().int().min(1),
+      taskType: z.enum(['kai_chat', 'ai_sms', 'ai_email', 'ai_phone_call', 'automation', 'data_analysis', 'other']),
       description: z.string(),
-      metadata: z.record(z.any()).optional(),
+      metadata: z.record(z.string(),z.any()).optional(),
     }))
     .mutation(async ({ input, ctx }) => {
       const organizationId = ctx.currentOrganizationId;
@@ -144,9 +151,9 @@ export const creditRouter = router({
   /**
    * Admin: Add credits to the current organization (for seeding/manual top-up)
    */
-  adminAddCredits: protectedProcedure
+  adminAddCredits: platformCredits
     .input(z.object({
-      amount: z.number().min(1).max(1000000),
+      amount: z.number().int().min(1).max(1000000),
       source: z.enum(['subscription', 'top_up', 'refund', 'bonus']).default('top_up'),
       description: z.string().default('Manual credit top-up'),
     }))

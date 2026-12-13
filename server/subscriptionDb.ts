@@ -244,11 +244,11 @@ export async function getCreditTransactions(
   const conditions = [eq(aiCreditTransactions.organizationId, organizationId)];
   
   if (options?.startDate) {
-    conditions.push(gte(aiCreditTransactions.createdAt, options.startDate.toISOString()));
+    conditions.push(gte(aiCreditTransactions.createdAt, options.startDate.toISOString().slice(0,19).replace("T"," ")));
   }
 
   if (options?.endDate) {
-    conditions.push(lte(aiCreditTransactions.createdAt, options.endDate.toISOString()));
+    conditions.push(lte(aiCreditTransactions.createdAt, options.endDate.toISOString().slice(0,19).replace("T"," ")));
   }
 
   if (options?.taskType) {
@@ -258,7 +258,7 @@ export async function getCreditTransactions(
   let query = db.select()
     .from(aiCreditTransactions)
     .where(and(...conditions))
-    .orderBy(desc(aiCreditTransactions.createdAt));
+    .orderBy(desc(aiCreditTransactions.createdAt),desc(aiCreditTransactions.id));
 
   if (options?.limit) {
     query = query.limit(options.limit) as any;

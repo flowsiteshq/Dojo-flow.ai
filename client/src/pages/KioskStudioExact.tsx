@@ -1,899 +1,616 @@
-"use client";
-
-import { useParams, useNavigate } from "react-router-dom";
-import { useState, useRef, useEffect } from "react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Save,
-  Zap,
-  BookMarked,
-  Monitor,
-  Smartphone,
-  RotateCcw,
-} from "lucide-react";
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { ArrowUpRight, Copy, Plus, Save } from "lucide-react";
+import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
-import { KioskConfig, DEFAULT_KIOSK_CONFIG } from "../../../shared/kioskConfig";
-import KioskPreviewLive from "@/components/kiosk/KioskPreviewLive";
-import Toast from "@/components/Toast";
-import { useToast } from "@/hooks/useToast";
-import { DeviceEmulator } from "@/components/DeviceEmulator";
-import { KioskPreviewRenderer } from "@/components/KioskPreviewRenderer";
-import { normalizeKioskConfig } from "@/lib/defaultKioskConfig";
-import { ThemeTabWithPresets } from "@/components/ThemeTabWithPresets";
-import { useThemePreset } from "@/hooks/useThemePreset";
-import { validateKioskConfig } from "@/lib/themePresetValidator";
-import type { ButtonStyleConfig } from "../../../shared/buttonStyleConfig";
-import { useQueryClient } from "@tanstack/react-query";
-import { DEFAULT_BUTTON_STYLE } from "../../../shared/buttonStyleConfig";
-import { SaveTemplateModal } from "@/components/SaveTemplateModal";
-import { TemplateLibrary } from "@/components/TemplateLibrary";
-import { useTemplateLibrary } from "@/hooks/useTemplateLibrary";
-import EnvironmentSelector from "@/components/kiosk/EnvironmentSelector";
+import { useTheme } from "@/contexts/ThemeContext";
+import { DEFAULT_KIOSK_CONFIG, type KioskConfig } from "@shared/kioskConfig";
+import { KioskConfigSchema } from "@shared/kioskConfigSchema";
 import { getEnvironmentById } from "@shared/kioskEnvironments";
-import type { EnvironmentDefinition } from "@shared/kioskEnvironments";
-import ManagementLayout from "@/components/ManagementLayout";
-import {
-  getDeviceProfile,
-  getAllDeviceProfiles,
-  DeviceProfileType,
-} from "@/lib/deviceProfiles";
-import { LogoUploadSection } from "@/components/LogoUploadSection";
-import { EditableContentSection } from "@/components/EditableContentSection";
-import {
-  getKioskConfig,
-  type KioskConfig as KioskConfigType,
-} from "@/lib/kioskConfigProvider";
-import { DeployTab } from "@/components/DeployTab";
-import {
-  EnvironmentEffectsPanel,
-  type EnvironmentEffects,
-} from "@/components/EnvironmentEffectsPanel";
-import {
-  saveDraft,
-  loadDraft,
-  getLastSavedTime,
-  getDraftVersion,
-  hasUnsavedChanges,
-} from "@/lib/saveHandler";
-import {
-  publishKiosk,
-  getLastPublishedTime,
-  getPublishedVersion,
-} from "@/lib/publishHandler";
-import SavePublishStatusIndicator from "@/components/SavePublishStatusIndicator";
+import KioskHome from "@/components/KioskHome";
+import { Problem, Waiting } from "@/components/Commerce";
 
-interface Kiosk {
+const backgrounds = [
+  ["Training floor", "/environments/imperial-dojo.webp"],
+  ["Group class", "/environments/class-training.webp"],
+  ["Youth program", "/environments/kids-karate-dojo.jpg"],
+  ["Reception", "/martial-arts-reception.jpg"],
+  ["Fitness studio", "/boutique-fitness-studio.jpg"],
+  ["Samurai", "/environments/samurai-storm.webp"],
+];
+const defaultDesign: KioskConfig = {
+  ...DEFAULT_KIOSK_CONFIG,
+  environmentId: undefined,
+  background: {
+    ...DEFAULT_KIOSK_CONFIG.background,
+    type: "custom",
+    customUrl: backgrounds[0][1],
+  },
+  content: {
+    ...DEFAULT_KIOSK_CONFIG.content,
+    headline: "Welcome",
+    subtext: "How can we help today?",
+    tileRight: {
+      ...DEFAULT_KIOSK_CONFIG.content.tileRight,
+      title: "New visitor",
+    },
+  },
+};
+type Device = {
   id: number;
   name: string;
   slug: string;
   isActive: number;
-  draftConfig?: KioskConfig;
-  publishedConfig?: KioskConfig;
-  createdAt: string;
-  updatedAt: string;
+  enabled: boolean;
+  draftConfig: unknown;
+  publishedConfig: unknown;
+};
+function normalize(value: unknown): KioskConfig {
+  const parsed = KioskConfigSchema.safeParse(value);
+  return parsed.success
+    ? { ...parsed.data, behavior: parsed.data.behavior || {} }
+    : defaultDesign;
 }
 
-/**
- * KioskStudioExact - Canvas-first deployment studio
- *
- * Layout:
- * - Top: Slim command bar (Location, Device, Mode, Publish, Ask Kai)
- * - Left: Studio tools (scrollable) - Theme, Layout, Content, Behavior, Deployment
- * - Center: Large, fixed kiosk device frame (iPad/wall kiosk/front desk)
- * - Background: Dark, neutral, clean
- *
- * The kiosk is the hero. It never moves. Only left panel scrolls.
- */
-export default function KioskStudioExact() {
-  const queryClient = useQueryClient();
-  const { toasts, success, error, removeToast } = useToast();
-  const navigate = useNavigate();
-
-  // STATE
-  const [selectedLocation, setSelectedLocation] = useState<number | null>(null);
-  const [selectedKiosk, setSelectedKiosk] = useState<number | null>(null);
-  const [draftConfig, setDraftConfig] = useState<KioskConfig>(
-    JSON.parse(JSON.stringify(DEFAULT_KIOSK_CONFIG))
-  );
-  const [lastSavedConfig, setLastSavedConfig] = useState<KioskConfig>(
-    JSON.parse(JSON.stringify(DEFAULT_KIOSK_CONFIG))
-  );
-  const [publishedConfig, setPublishedConfig] = useState<KioskConfig>(
-    JSON.parse(JSON.stringify(DEFAULT_KIOSK_CONFIG))
-  );
-  const [previewMode, setPreviewMode] = useState<"draft" | "published">(
-    "draft"
-  );
-  const [isSaving, setIsSaving] = useState(false);
-  const [isPublishing, setIsPublishing] = useState(false);
-  const [activeStudioTab, setActiveStudioTab] = useState<
-    "theme" | "layout" | "content" | "behavior" | "deployment"
-  >("theme");
-  const [persistenceError, setPersistenceError] = useState<string | null>(null);
-  const [currentMoodPreset, setCurrentMoodPreset] =
-    useState<string>("dojo-dark");
-  const [selectedEnvironmentId, setSelectedEnvironmentId] =
-    useState<string>("martial-arts-dojo");
-  const [deviceMode, setDeviceMode] = useState<DeviceProfileType>("wall-kiosk");
-  const currentDeviceProfile = getDeviceProfile(deviceMode);
-  const [isLiveMode, setIsLiveMode] = useState(true);
-
-  // Handle environment selection and update draftConfig
-  const handleEnvironmentSelect = (environment: EnvironmentDefinition) => {
-    setSelectedEnvironmentId(environment.id);
-    setDraftConfig(prev => ({
-      ...prev,
-      environmentId: environment.id,
-      background: {
-        ...prev.background,
-        type: 'preset',
-        presetKey: null,
-        customUrl: environment.backgroundImageUrl,
-      },
-    }));
-    console.log(
-      `[KioskStudioExact] Environment selected: ${environment.id}, name: ${environment.name}, image: ${environment.backgroundImageUrl}`
-    );
+function Editor({
+  device,
+  site,
+  refresh,
+}: {
+  device: Device;
+  site: string;
+  refresh: () => void;
+}) {
+  const [draft, setDraft] = useState(() => normalize(device.draftConfig));
+  const [dirty, setDirty] = useState(false);
+  const [live, setLive] = useState(false);
+  const saved = () => {
+    refresh();
+    setDirty(false);
   };
-
-  // Handle environment effects changes
-  const handleEnvironmentEffectsChange = (effects: EnvironmentEffects) => {
-    setEnvironmentEffects(effects);
-    setDraftConfig(prev => ({
-      ...prev,
-      environmentEffects: effects,
-    }));
-  };
-  const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
-  const [showTemplateLibrary, setShowTemplateLibrary] = useState(false);
-  const [kioskConfig, setKioskConfig] = useState<KioskConfigType | null>(null);
-  const [logoDataUrl, setLogoDataUrl] = useState<string | undefined>(undefined);
-  const [contentData, setContentData] = useState({
-    headline: "Welcome",
-    subheadline: "Tap the screen to begin",
-    helper: "",
-    footer: "",
-  });
-  const [publishedVersion, setPublishedVersion] = useState<number>(0);
-  const [publishedAt, setPublishedAt] = useState<string | null>(null);
-  const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
-  const [lastPublishedTime, setLastPublishedTime] = useState<string | null>(
-    null
-  );
-  const [draftVersion, setDraftVersion] = useState<number>(0);
-  const [hasUnsaved, setHasUnsaved] = useState(false);
-  const [environmentEffects, setEnvironmentEffects] =
-    useState<EnvironmentEffects>({
-      blur: 0,
-      glow: 0,
-      opacity: 65,
-      saturation: 0,
-      shadow: 0,
-      border: 0,
-    });
-
-  // TEMPLATES
-  const {
-    templates,
-    saveTemplate,
-    deleteTemplate,
-    duplicateTemplate,
-    applyTemplate,
-  } = useTemplateLibrary();
-
-  // THEME PRESET MANAGEMENT
-  const themePreset = useThemePreset({
-    locationId: selectedLocation || 1,
-    deviceType: deviceMode,
-    defaultPresetKey: "dojo-dark",
-    onThemeChange: themeValues => {
-      setDraftConfig(prev => ({
-        ...prev,
-        ...themeValues,
-      }));
+  const save = trpc.kioskDevice.saveDraft.useMutation({
+    onSuccess: () => {
+      saved();
+      toast.success("Draft saved. Live kiosk unchanged.");
     },
   });
-
-  // TRPC QUERIES
-  const locationsQuery = trpc.kiosk.listLocations.useQuery();
-  const kioskQuery = trpc.kiosk.getKiosk.useQuery(
-    { kioskId: selectedKiosk || 1 },
-    { enabled: !!selectedKiosk }
-  );
-  const updateKioskMutation = trpc.kiosk.updateKiosk.useMutation();
-  const publishKioskMutation = trpc.kiosk.publishKiosk.useMutation();
-
-  // Initialize and load saved state from localStorage
-  useEffect(() => {
-    if (
-      locationsQuery.data?.locations &&
-      locationsQuery.data.locations.length > 0
-    ) {
-      const firstLocation = locationsQuery.data.locations[0];
-      setSelectedLocation(firstLocation.id);
-      if (firstLocation.kiosks && firstLocation.kiosks.length > 0) {
-        setSelectedKiosk(firstLocation.kiosks[0].id);
-      }
-    }
-  }, [locationsQuery.data]);
-
-  // Load saved state from localStorage when location/device changes
-  useEffect(() => {
-    if (selectedLocation) {
-      // Try to load saved draft
-      const savedDraft = loadDraft(selectedLocation, deviceMode);
-      if (savedDraft?.config) {
-        setDraftConfig(savedDraft.config);
-        setLastSavedConfig(savedDraft.config);
-        setSelectedEnvironmentId(savedDraft.config.environmentId || 'martial-arts-dojo');
-      }
-
-      const savedTime = getLastSavedTime(selectedLocation, deviceMode);
-      const pubTime = getLastPublishedTime(selectedLocation, deviceMode);
-      const draftVer = getDraftVersion(selectedLocation, deviceMode);
-      const pubVer = getPublishedVersion(selectedLocation, deviceMode);
-      const unsaved = hasUnsavedChanges(
-        selectedLocation,
-        deviceMode,
-        draftConfig
-      );
-
-      setLastSavedTime(savedTime);
-      setLastPublishedTime(pubTime);
-      setDraftVersion(draftVer);
-      setPublishedVersion(pubVer);
-      setHasUnsaved(unsaved);
-    }
-  }, [selectedLocation, deviceMode]);
-
-  // Fallback initialization
-  useEffect(() => {
-    if (!selectedLocation) setSelectedLocation(1);
-    if (!selectedKiosk) setSelectedKiosk(1);
-  }, []);
-
-  // Load kiosk config
-  useEffect(() => {
-    if (kioskQuery.data?.kiosk) {
-      const kiosk = kioskQuery.data.kiosk as Kiosk;
-      if (kiosk.draftConfig) {
-        setDraftConfig(kiosk.draftConfig);
-        setLastSavedConfig(kiosk.draftConfig);
-      }
-      if (kiosk.publishedConfig) {
-        setPublishedConfig(kiosk.publishedConfig);
-      }
-    }
-  }, [kioskQuery.data]);
-
-  // Save draft (Option A: localStorage only)
-  const handleSaveDraft = async () => {
-    if (!selectedLocation || !draftConfig) return;
-    setIsSaving(true);
-    try {
-      const result = saveDraft(selectedLocation, deviceMode, draftConfig);
-
-      if (result.success) {
-        setLastSavedConfig(JSON.parse(JSON.stringify(draftConfig)));
-        setLastSavedTime(result.savedAt);
-        setDraftVersion(result.version);
-        setHasUnsaved(false);
-        success(result.message, "Draft Saved");
-        setPersistenceError(null);
-      } else {
-        error(result.message, "Save Failed");
-        setPersistenceError(result.error || result.message);
-      }
-    } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : "Unknown error";
-      error(`Failed to save draft: ${errorMsg}`, "Save Failed");
-      setPersistenceError(`Failed to save draft: ${errorMsg}`);
-    } finally {
-      setIsSaving(false);
-    }
+  const publish = trpc.kioskDevice.publish.useMutation({
+    onSuccess: () => {
+      saved();
+      toast.success("Kiosk published.");
+    },
+  });
+  const pause = trpc.kioskDevice.update.useMutation({
+    onSuccess: () => {
+      refresh();
+      toast.success("Kiosk status updated.");
+    },
+  });
+  const busy = save.isPending || publish.isPending || pause.isPending;
+  const active = device.enabled && device.isActive === 1;
+  const url = "/kiosk/" + encodeURIComponent(device.slug);
+  const current = live ? normalize(device.publishedConfig) : draft;
+  const background = current.environmentId
+    ? getEnvironmentById(current.environmentId)?.backgroundImageUrl
+    : current.background.customUrl;
+  const change = (patch: Partial<KioskConfig>) => {
+    setDraft({ ...draft, ...patch });
+    setDirty(true);
+    setLive(false);
+    save.reset();
+    publish.reset();
   };
-
-  // Reset to starter layout
-  const handleReset = () => {
-    const confirmed = window.confirm(
-      "Reset kiosk to starter layout? This cannot be undone."
-    );
-    if (confirmed) {
-      setDraftConfig(JSON.parse(JSON.stringify(DEFAULT_KIOSK_CONFIG)));
-      setCurrentMoodPreset("dojo-dark");
-      success("Kiosk reset to starter layout");
-    }
-  };
-
-  // Publish (Option A: Local publish with localStorage)
-  const handlePublish = async () => {
-    if (!selectedLocation || !draftConfig) return;
-    setIsPublishing(true);
-    try {
-      const result = publishKiosk(selectedLocation, deviceMode, draftConfig);
-
-      if (result.success) {
-        setPublishedConfig(JSON.parse(JSON.stringify(draftConfig)));
-        setPublishedVersion(result.version);
-        setPublishedAt(result.publishedAt);
-        setLastPublishedTime(result.publishedAt);
-        setHasUnsaved(false);
-        success(result.message, "Published");
-        setPersistenceError(null);
-      } else {
-        error(result.message, "Publish Failed");
-        setPersistenceError(result.error || result.message);
-      }
-    } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : "Unknown error";
-      error(`Failed to publish kiosk: ${errorMsg}`, "Publish Failed");
-      setPersistenceError(`Failed to publish kiosk: ${errorMsg}`);
-    } finally {
-      setIsPublishing(false);
-    }
-  };
-
-  const currentConfig = previewMode === "draft" ? draftConfig : publishedConfig;
-
+  const payload = { kioskId: device.id, config: draft };
+  const invalid =
+    !draft.content.headline.trim() ||
+    (draft.behavior.showMemberLogin === false &&
+      draft.behavior.showNewStudent === false);
   return (
-    <ManagementLayout>
-      <div
-        className="flex flex-col h-screen w-screen overflow-hidden"
-        style={{ backgroundColor: "#0B0D10" }}
-      >
-      {/* TOP COMMAND BAR - Slim, minimal, professional */}
-      <div
-        className="flex items-center justify-between px-6 py-3 border-b flex-shrink-0"
-        style={{
-          background: "rgba(18, 22, 28, 0.95)",
-          backdropFilter: "blur(12px)",
-          borderColor: "rgba(255,255,255,0.08)",
-        }}
-      >
-        {/* Left: Location + Device */}
-        <div className="flex items-center gap-4">
-          <Select
-            value={selectedLocation?.toString() || ""}
-            onValueChange={val => setSelectedLocation(parseInt(val))}
-          >
-            <SelectTrigger
-              className="w-32 h-8 text-xs"
-              style={{
-                background: "rgba(22, 27, 34, 0.8)",
-                borderColor: "rgba(255,255,255,0.08)",
-                color: "rgba(255,255,255,0.92)",
-              }}
-            >
-              <SelectValue placeholder="Location" />
-            </SelectTrigger>
-            <SelectContent
-              style={{
-                background: "rgba(22, 27, 34, 0.95)",
-                borderColor: "rgba(255,255,255,0.08)",
-              }}
-            >
-              {locationsQuery.data?.locations?.map(loc => (
-                <SelectItem
-                  key={loc.id}
-                  value={loc.id.toString()}
-                  style={{ color: "rgba(255,255,255,0.92)" }}
-                >
-                  {loc.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Select
-            value={deviceMode}
-            onValueChange={(val: any) =>
-              setDeviceMode(val as DeviceProfileType)
-            }
-          >
-            <SelectTrigger
-              className="w-32 h-8 text-xs"
-              style={{
-                background: "rgba(22, 27, 34, 0.8)",
-                borderColor: "rgba(255,255,255,0.08)",
-                color: "rgba(255,255,255,0.92)",
-              }}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent
-              style={{
-                background: "rgba(22, 27, 34, 0.95)",
-                borderColor: "rgba(255,255,255,0.08)",
-              }}
-            >
-              {getAllDeviceProfiles().map(profile => (
-                <SelectItem
-                  key={profile.id}
-                  value={profile.id}
-                  style={{ color: "rgba(255,255,255,0.92)" }}
-                >
-                  {profile.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+    <>
+      <div className="dc-row">
+        <div className="dc-tools">
+          <span className={"dc-pill " + (active ? "ok" : "warn")}>
+            {active ? "Live" : "Paused"}
+          </span>
+          {dirty && <p>Unsaved changes</p>}
+          {active && (
+            <>
+              <Link
+                className="dc-btn"
+                target="_blank"
+                rel="noopener noreferrer"
+                to={url}
+              >
+                Open kiosk <ArrowUpRight size={16} />
+              </Link>
+              <button
+                className="dc-btn"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      window.location.origin + url
+                    );
+                    toast.success("Kiosk link copied");
+                  } catch {
+                    toast.error("Open the kiosk to copy its address.");
+                  }
+                }}
+              >
+                <Copy size={15} />
+                Copy link
+              </button>
+              <button
+                className="dc-link"
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      "Pause check-ins on this kiosk until it is published again?"
+                    )
+                  )
+                    pause.mutate({
+                      kioskId: device.id,
+                      patch: { isActive: 0 },
+                    });
+                }}
+              >
+                Pause
+              </button>
+            </>
+          )}
         </div>
-
-        {/* Center: Mode toggle */}
-        <div className="flex items-center gap-2">
-          {["live", "touch"].map(mode => (
-            <button
-              key={mode}
-              onClick={() => setIsLiveMode(mode === "live")}
-              className="px-2 py-1 text-xs rounded transition"
-              style={{
-                background:
-                  (isLiveMode && mode === "live") ||
-                  (!isLiveMode && mode === "touch")
-                    ? "rgba(239, 68, 68, 0.15)"
-                    : "rgba(255,255,255,0.05)",
-                color:
-                  (isLiveMode && mode === "live") ||
-                  (!isLiveMode && mode === "touch")
-                    ? "#EF4444"
-                    : "rgba(255,255,255,0.65)",
-                border: `1px solid ${(isLiveMode && mode === "live") || (!isLiveMode && mode === "touch") ? "rgba(239, 68, 68, 0.3)" : "rgba(255,255,255,0.08)"}`,
-              }}
-            >
-              {mode === "live" ? "Live" : "Touch"}
-            </button>
-          ))}
-        </div>
-
-        {/* Right: Action buttons */}
-        <div className="flex items-center gap-2">
-          <Button
-            onClick={handleSaveDraft}
-            disabled={isSaving}
-            size="sm"
-            variant="outline"
-            style={{
-              borderColor: "rgba(255,255,255,0.1)",
-              backgroundColor: "rgba(255,255,255,0.05)",
-            }}
-            className="text-xs"
+        <div className="dc-tools">
+          <button
+            className="dc-btn"
+            disabled={busy || invalid}
+            onClick={() => save.mutate(payload)}
           >
-            <Save className="w-3 h-3 mr-1" />
-            Save
-          </Button>
-          <Button
-            onClick={handlePublish}
-            disabled={isPublishing}
-            size="sm"
-            className="bg-red-600 hover:bg-red-700 text-white text-xs"
+            <Save size={16} />
+            {save.isPending ? "Saving…" : "Save draft"}
+          </button>
+          <button
+            className="dc-btn primary"
+            disabled={busy || invalid || live}
+            onClick={() => publish.mutate(payload)}
           >
-            <Zap className="w-3 h-3 mr-1" />
-            Publish
-          </Button>
-          <Button
-            onClick={() => setShowTemplateLibrary(true)}
-            size="sm"
-            variant="outline"
-            style={{
-              borderColor: "rgba(255,255,255,0.1)",
-              backgroundColor: "rgba(255,255,255,0.05)",
-            }}
-            className="text-xs"
-          >
-            <BookMarked className="w-3 h-3" />
-          </Button>
-          <Button
-            onClick={handleReset}
-            size="sm"
-            variant="outline"
-            style={{
-              borderColor: "rgba(255,255,255,0.1)",
-              backgroundColor: "rgba(255,255,255,0.05)",
-            }}
-            className="text-xs"
-            title="Reset to Starter Kiosk"
-          >
-            <RotateCcw className="w-3 h-3" />
-          </Button>
+            {publish.isPending
+              ? "Publishing…"
+              : active
+                ? "Publish changes"
+                : "Publish & enable"}
+          </button>
         </div>
       </div>
-
-      {/* ERROR BANNER */}
-      {persistenceError && (
-        <div className="px-6 py-2 bg-red-950/50 border-b border-red-900/50 text-red-300 text-xs">
-          {persistenceError}
-        </div>
+      {(save.isError || publish.isError || pause.isError) && (
+        <Problem text="The change couldn’t be confirmed. Check your connection and try again." />
       )}
-
-      {/* MAIN WORKSPACE - Canvas-first layout */}
-      <div className="flex-1 flex overflow-hidden gap-0 min-h-0">
-        {/* LEFT PANEL: Studio Tools - Scrollable */}
-        <div
-          className="w-80 border-r flex flex-col flex-shrink-0 p-6 overflow-hidden"
-          style={{
-            backgroundColor: "rgba(11, 13, 16, 0.5)",
-            borderColor: "rgba(255,255,255,0.06)",
-          }}
-        >
-          {/* Panel Header */}
-          <div className="mb-6 flex-shrink-0">
-            <h2 className="text-sm font-bold text-white">Studio</h2>
-            <p
-              className="text-xs mt-1"
-              style={{ color: "rgba(255,255,255,0.4)" }}
-            >
-              Configure your kiosk
-            </p>
-          </div>
-
-          {/* Status Indicators */}
-          <div className="flex-shrink-0">
-            <SavePublishStatusIndicator
-              lastSavedTime={lastSavedTime}
-              lastPublishedTime={lastPublishedTime}
-              draftVersion={draftVersion}
-              publishedVersion={publishedVersion}
-              hasUnsavedChanges={hasUnsaved}
-            />
-          </div>
-
-          {/* Studio Tabs */}
-          <div className="flex-1 overflow-y-auto mt-4">
-            <Tabs
-              value={activeStudioTab}
-              onValueChange={(val: any) => setActiveStudioTab(val)}
-              className="flex flex-col"
-            >
-              <TabsList
-                className="grid w-full grid-cols-5 mb-4"
-                style={{
-                  background: "rgba(22, 27, 34, 0.4)",
-                  borderColor: "rgba(255,255,255,0.08)",
-                }}
+      <div className="dc-editor">
+        <section className="dc-panel">
+          <h2>Welcome screen</h2>
+          <fieldset disabled={busy}>
+            <label>
+              Headline
+              <input
+                maxLength={70}
+                value={draft.content.headline}
+                onChange={e =>
+                  change({
+                    content: { ...draft.content, headline: e.target.value },
+                  })
+                }
+              />
+            </label>
+            <label>
+              Introduction
+              <input
+                maxLength={120}
+                value={draft.content.subtext}
+                onChange={e =>
+                  change({
+                    content: { ...draft.content, subtext: e.target.value },
+                  })
+                }
+              />
+            </label>
+            <label>
+              Background
+              <select
+                value={
+                  draft.environmentId ? "" : draft.background.customUrl || ""
+                }
+                onChange={e =>
+                  change({
+                    environmentId: undefined,
+                    background: {
+                      ...draft.background,
+                      type: "custom",
+                      customUrl: e.target.value,
+                      dim: 0,
+                      blur: 0,
+                    },
+                  })
+                }
               >
-                <TabsTrigger value="theme" className="text-xs">
-                  Theme
-                </TabsTrigger>
-                <TabsTrigger value="layout" className="text-xs">
-                  Layout
-                </TabsTrigger>
-                <TabsTrigger value="content" className="text-xs">
-                  Content
-                </TabsTrigger>
-                <TabsTrigger value="behavior" className="text-xs">
-                  Behavior
-                </TabsTrigger>
-                <TabsTrigger value="deployment" className="text-xs">
-                  Deploy
-                </TabsTrigger>
-              </TabsList>
-
-              {/* THEME TAB */}
-              <TabsContent value="theme" className="space-y-4">
-                <EnvironmentSelector
-                  selectedEnvironmentId={draftConfig?.environmentId || 'martial-arts-dojo'}
-                  onEnvironmentSelect={handleEnvironmentSelect}
-                />
-                <div className="h-px bg-white/10" />
-                {draftConfig && (
-                  <ThemeTabWithPresets
-                    draftConfig={draftConfig}
-                    locationId={selectedLocation || 1}
-                    deviceType={deviceMode}
-                    onConfigChange={config => {
-                      setDraftConfig(prev => ({ ...prev, ...config }));
-                    }}
-                    onCardStyleChange={cardStyle => {
-                      setDraftConfig(prev => ({ ...prev, cardStyle }));
-                      themePreset.markCustom();
-                    }}
-                    onBackgroundChange={(key, value) => {
-                      setDraftConfig(prev => ({
-                        ...prev,
-                        backgroundIntelligence: {
-                          ...prev.backgroundIntelligence,
-                          [key]: value,
+                <option disabled value="">
+                  Current design
+                </option>
+                {backgrounds.map(([label, value]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Icon color
+              <input
+                type="color"
+                value={draft.theme.accentColor}
+                onChange={e =>
+                  change({
+                    theme: { ...draft.theme, accentColor: e.target.value },
+                  })
+                }
+              />
+            </label>
+            {(["tileLeft", "tileRight"] as const).map((side, i) => {
+              const key = i === 0 ? "showMemberLogin" : "showNewStudent";
+              return (
+                <div key={key} className="grid gap-2">
+                  <label className="dc-check">
+                    <input
+                      type="checkbox"
+                      checked={draft.behavior[key] !== false}
+                      onChange={e =>
+                        change({
+                          behavior: {
+                            ...draft.behavior,
+                            [key]: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                    {i === 0 ? "Student check-in" : "New visitor requests"}
+                  </label>
+                  {draft.behavior[key] !== false && (
+                    <input
+                      aria-label={
+                        i === 0 ? "Check-in label" : "New visitor label"
+                      }
+                      value={draft.content[side].title}
+                      maxLength={38}
+                      onChange={e =>
+                        change({
+                          content: {
+                            ...draft.content,
+                            [side]: {
+                              ...draft.content[side],
+                              title: e.target.value,
+                            },
+                          },
+                        })
+                      }
+                    />
+                  )}
+                </div>
+              );
+            })}
+            <label className="dc-check">
+              <input
+                type="checkbox"
+                checked={draft.layout.showClock}
+                onChange={e =>
+                  change({
+                    layout: { ...draft.layout, showClock: e.target.checked },
+                  })
+                }
+              />
+              Clock
+            </label>
+            <label className="dc-check">
+              <input
+                type="checkbox"
+                checked={draft.layout.showInfoBar}
+                onChange={e =>
+                  change({
+                    layout: { ...draft.layout, showInfoBar: e.target.checked },
+                  })
+                }
+              />
+              Waivers, billing and shop
+            </label>
+            <label className="dc-check">
+              <input
+                type="checkbox"
+                checked={draft.screensaver.enabled}
+                onChange={e =>
+                  change({
+                    screensaver: {
+                      ...draft.screensaver,
+                      enabled: e.target.checked,
+                    },
+                  })
+                }
+              />
+              Screensaver
+            </label>
+            {draft.screensaver.enabled && (
+              <>
+                <label>
+                  Show after
+                  <select
+                    value={draft.screensaver.idleSeconds}
+                    onChange={e =>
+                      change({
+                        screensaver: {
+                          ...draft.screensaver,
+                          idleSeconds: Number(e.target.value),
                         },
-                      }));
-                      themePreset.markCustom();
-                    }}
-                    onThemeChange={(key, value) => {
-                      setDraftConfig(prev => ({
-                        ...prev,
-                        [key]: value,
-                      }));
-                      themePreset.markCustom();
-                    }}
-                    onSliderChange={() => {}}
-                    onTypographyChange={typography => {
-                      setDraftConfig(prev => ({
-                        ...prev,
-                        typographySystem: typography,
-                      }));
-                      themePreset.markCustom();
-                    }}
-                    onButtonStyleChange={buttonStyle => {
-                      setDraftConfig(prev => ({ ...prev, buttonStyle }));
-                      themePreset.markCustom();
-                    }}
+                      })
+                    }
+                  >
+                    {[30, 60, 120, 300].map(n => (
+                      <option key={n} value={n}>
+                        {n} seconds
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Wake-up prompt
+                  <input
+                    maxLength={80}
+                    value={draft.screensaver.message}
+                    onChange={e =>
+                      change({
+                        screensaver: {
+                          ...draft.screensaver,
+                          message: e.target.value,
+                        },
+                      })
+                    }
                   />
-                )}
-              </TabsContent>
-
-              {/* LAYOUT TAB */}
-              <TabsContent value="layout" className="space-y-4">
-                <p
-                  className="text-xs"
-                  style={{ color: "rgba(255,255,255,0.5)" }}
-                >
-                  Layout controls coming soon
-                </p>
-              </TabsContent>
-
-              {/* CONTENT TAB */}
-              <TabsContent value="content" className="space-y-4">
-                <LogoUploadSection
-                  locationId={selectedLocation?.toString() || "1"}
-                  deviceType={deviceMode}
-                  logoDataUrl={logoDataUrl}
-                  onLogoChange={setLogoDataUrl}
-                />
-                <EditableContentSection
-                  locationId={selectedLocation?.toString() || "1"}
-                  deviceType={deviceMode}
-                  content={contentData}
-                  onContentChange={setContentData}
-                />
-              </TabsContent>
-
-              {/* BEHAVIOR TAB */}
-              <TabsContent value="behavior" className="space-y-4">
-                <p
-                  className="text-xs"
-                  style={{ color: "rgba(255,255,255,0.5)" }}
-                >
-                  Behavior controls coming soon
-                </p>
-              </TabsContent>
-
-              {/* DEPLOYMENT TAB */}
-              <TabsContent value="deployment" className="space-y-4">
-                <DeployTab
-                  locationId={selectedLocation?.id || "default"}
-                  deviceType={currentDeviceProfile?.type || "wall-kiosk"}
-                  currentConfig={{
-                    logoDataUrl: logoDataUrl,
-                    contentData: contentData,
-                    theme: draftConfig?.theme,
-                    layout: draftConfig?.layout,
-                    behavior: draftConfig?.behavior,
-                  }}
-                  onVersionDeployed={version => {
-                    console.log("Version deployed:", version);
-                    success(`Version "${version.name}" deployed successfully!`);
-                  }}
-                />
-              </TabsContent>
-            </Tabs>
+                </label>
+              </>
+            )}
+            {invalid && (
+              <Problem text="Enter a headline and enable at least one action." />
+            )}
+            <button
+              className="dc-btn"
+              onClick={() => change(normalize(device.publishedConfig))}
+            >
+              Restore published design
+            </button>
+          </fieldset>
+        </section>
+        <div className="dc-preview">
+          <div className="dc-tools p-3">
+            <button
+              className={"dc-btn " + (!live ? "primary" : "")}
+              onClick={() => setLive(false)}
+            >
+              Draft
+            </button>
+            <button
+              className={"dc-btn " + (live ? "primary" : "")}
+              onClick={() => setLive(true)}
+            >
+              Published
+            </button>
           </div>
-        </div>
-
-        {/* CENTER: Kiosk Canvas - Fixed, never scrolls */}
-        <div
-          className="flex-1 flex justify-center overflow-hidden relative"
-          style={{
-            backgroundColor: "#0B0D10",
-            paddingTop: "60px",
-            paddingBottom: "40px",
-            alignItems: "flex-start",
-          }}
-        >
-          {/* Kiosk Device Frame Container - Positioned at upper-center */}
           <div
+            inert
             style={{
-              position: "relative",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
+              backgroundImage: background
+                ? 'url("' +
+                  background +
+                  '"), url("/environments/imperial-dojo.webp")'
+                : undefined,
+              backgroundSize: "cover",
+              backgroundPosition: "center",
+              backgroundColor: current.background.color,
             }}
           >
-            {/* Outer glow/shadow */}
-            <div
-              style={{
-                position: "absolute",
-                inset: 0,
-                borderRadius: "24px",
-                background:
-                  "radial-gradient(ellipse at 30% 30%, rgba(239, 68, 68, 0.08) 0%, transparent 60%)",
-                filter: "blur(60px)",
-                transform: "scale(1.15)",
-                pointerEvents: "none",
-              }}
-            />
+            <KioskHome preview config={current} locationName={site} />
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
 
-            {/* Device Frame - Physical, mounted appearance */}
-            <div
-              style={{
-                position: "relative",
-                borderRadius: "24px",
-                overflow: "hidden",
-                background:
-                  "linear-gradient(135deg, rgba(25, 25, 30, 0.95) 0%, rgba(15, 15, 20, 0.98) 100%)",
-                border: "1px solid rgba(255,255,255,0.12)",
-                boxShadow:
-                  "0 30px 80px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255,255,255,0.08), 0 0 40px rgba(239, 68, 68, 0.1)",
-                width:
-                  deviceMode === "ipad"
-                    ? "640px"
-                    : deviceMode === "wall-kiosk"
-                      ? "920px"
-                      : "480px",
-                height:
-                  deviceMode === "ipad"
-                    ? "860px"
-                    : deviceMode === "wall-kiosk"
-                      ? "640px"
-                      : "800px",
-                display: "flex",
-                flexDirection: "column",
-              }}
-            >
-              {/* Device Bezel/Notch */}
-              {deviceMode === "ipad" && (
-                <div
-                  style={{
-                    width: "128px",
-                    height: "24px",
-                    borderBottomLeftRadius: "24px",
-                    borderBottomRightRadius: "24px",
-                    margin: "0 auto",
-                    background: "rgba(0, 0, 0, 0.9)",
-                    border: "1px solid rgba(255,255,255,0.1)",
-                  }}
-                />
-              )}
-
-              {/* Kiosk Screen Content */}
-              <div
-                style={{
-                  flex: 1,
-                  width: "100%",
-                  overflow: "hidden",
-                  background: "rgba(15, 15, 20, 0.3)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
+export default function KioskStudioExact() {
+  const { theme } = useTheme();
+  const { locationId } = useParams();
+  const [selected, setSelected] = useState(Number(locationId) || 0);
+  const [deviceId, setDeviceId] = useState(0);
+  const [createSite, setCreateSite] = useState(false);
+  const [createDevice, setCreateDevice] = useState(false);
+  const sites = trpc.kioskManager.getLocations.useQuery(undefined, {
+    retry: false,
+  });
+  const locations = sites.data?.filter(s => s.isActive === 1) || [];
+  const site = locations.find(s => s.id === selected) || locations[0];
+  const devices = trpc.kioskDevice.listByLocation.useQuery(
+    { locationId: site?.id || 0 },
+    { enabled: !!site, retry: false }
+  );
+  const device =
+    devices.data?.find(d => d.id === deviceId) || devices.data?.[0];
+  const addLocation = trpc.kioskManager.createLocation.useMutation({
+    onSuccess: async result => {
+      await sites.refetch();
+      setSelected(result.locationId);
+      setCreateSite(false);
+      setDeviceId(0);
+      setCreateDevice(false);
+    },
+  });
+  const addDevice = trpc.kioskDevice.create.useMutation({
+    onSuccess: async result => {
+      await devices.refetch();
+      setDeviceId(result.id);
+      setCreateDevice(false);
+    },
+  });
+  const addingLocation = createSite || !site;
+  const creating = addLocation.isPending || addDevice.isPending;
+  return (
+    <div className="df-commerce ledger" data-df={theme}>
+      <header>
+        <h1>Kiosk studio</h1>
+        <p>
+          Design your front desk, then publish a link for the check-in device.
+        </p>
+      </header>
+      {sites.isLoading ? (
+        <Waiting />
+      ) : sites.isError ? (
+        <Problem
+          text="Couldn’t load locations."
+          onRetry={() => sites.refetch()}
+        />
+      ) : (
+        <>
+          <div className="dc-tools">
+            {site && (
+              <select
+                aria-label="Location"
+                value={site.id}
+                onChange={e => {
+                  setSelected(Number(e.target.value));
+                  setDeviceId(0);
+                  setCreateSite(false);
+                  setCreateDevice(false);
                 }}
               >
-                {selectedLocation && selectedKiosk ? (
-                  <DeviceEmulator
-                    orgId={selectedLocation}
-                    locationId={selectedLocation}
-                    kioskId={selectedKiosk}
-                  >
-                    <KioskPreviewRenderer
-                      config={currentConfig || normalizeKioskConfig(null)}
-                      isLiveMode={isLiveMode}
-                      logoDataUrl={logoDataUrl}
-                      contentData={contentData}
-                      kioskConfig={draftConfig}
-                    />
-                  </DeviceEmulator>
-                ) : (
-                  <div
-                    style={{
-                      color: "rgba(239, 68, 68, 0.6)",
-                      fontSize: "12px",
-                      textAlign: "center",
-                    }}
-                  >
-                    <p>Loading kiosk...</p>
-                    <p
-                      style={{
-                        fontSize: "10px",
-                        marginTop: "8px",
-                        color: "rgba(255,255,255,0.3)",
-                      }}
-                    >
-                      Location: {selectedLocation}, Kiosk: {selectedKiosk}
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Bottom Stand (for wall kiosk) */}
-            {deviceMode === "wall-kiosk" && (
-              <div
-                style={{
-                  position: "absolute",
-                  bottom: "-40px",
-                  left: "50%",
-                  transform: "translateX(-50%)",
-                  width: "384px",
-                  height: "32px",
-                  borderTopLeftRadius: "16px",
-                  borderTopRightRadius: "16px",
-                  background:
-                    "linear-gradient(180deg, rgba(25, 25, 30, 0.95) 0%, rgba(15, 15, 20, 0.98) 100%)",
-                  border: "1px solid rgba(255,255,255,0.12)",
-                  boxShadow: "0 15px 40px rgba(0, 0, 0, 0.6)",
+                {locations.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              className="dc-btn"
+              onClick={() => {
+                setCreateSite(true);
+                setCreateDevice(false);
+              }}
+            >
+              <Plus size={15} />
+              Location
+            </button>
+            {device && (
+              <select
+                aria-label="Kiosk"
+                value={device.id}
+                onChange={e => setDeviceId(Number(e.target.value))}
+              >
+                {devices.data?.map(d => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {site && (
+              <button
+                className="dc-btn"
+                onClick={() => {
+                  setCreateSite(false);
+                  setCreateDevice(true);
                 }}
-              />
+              >
+                <Plus size={15} />
+                Kiosk
+              </button>
             )}
           </div>
-        </div>
-      </div>
-
-      {/* MODALS */}
-      {showSaveTemplateModal && (
-        <SaveTemplateModal
-          onClose={() => setShowSaveTemplateModal(false)}
-          onSave={async (name, description) => {
-            try {
-              await saveTemplate(name, description, draftConfig);
-              success("Template saved successfully");
-              setShowSaveTemplateModal(false);
-            } catch (err) {
-              error("Failed to save template");
-            }
-          }}
-          isSaving={false}
-        />
+          {devices.isLoading && !addingLocation ? (
+            <Waiting />
+          ) : devices.isError && !addingLocation ? (
+            <Problem
+              text="Couldn’t load kiosks."
+              onRetry={() => devices.refetch()}
+            />
+          ) : (
+            <>
+              {(addingLocation || createDevice || !device) && (
+                <form
+                  key={addingLocation ? "site" : "kiosk"}
+                  className="dc-panel"
+                  onSubmit={e => {
+                    e.preventDefault();
+                    const name = String(
+                      new FormData(e.currentTarget).get("name")
+                    ).trim();
+                    if (!name || creating) return;
+                    if (addingLocation) addLocation.mutate({ name });
+                    else if (site)
+                      addDevice.mutate({
+                        name,
+                        locationId: site.id,
+                        config: defaultDesign,
+                      });
+                  }}
+                >
+                  <h2>
+                    {addingLocation
+                      ? "Add a location"
+                      : "Create a kiosk at " + site.name}
+                  </h2>
+                  <label>
+                    {addingLocation ? "Location name" : "Kiosk name"}
+                    <input
+                      name="name"
+                      maxLength={160}
+                      required
+                      pattern=".*\S.*"
+                      placeholder={addingLocation ? "Downtown" : "Front desk"}
+                    />
+                  </label>
+                  {(addingLocation
+                    ? addLocation.isError
+                    : addDevice.isError) && (
+                    <Problem text="Couldn’t confirm creation. Refresh before retrying." />
+                  )}
+                  <div className="dc-tools">
+                    <button className="dc-btn primary" disabled={creating}>
+                      {creating
+                        ? "Creating…"
+                        : addingLocation
+                          ? "Add location"
+                          : "Create kiosk"}
+                    </button>
+                    {site && (device || addingLocation) && (
+                      <button
+                        className="dc-btn"
+                        type="button"
+                        onClick={() => {
+                          setCreateSite(false);
+                          setCreateDevice(false);
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </form>
+              )}
+              {device && site && (
+                <Editor
+                  key={device.id}
+                  device={device}
+                  site={site.name}
+                  refresh={() => devices.refetch()}
+                />
+              )}
+            </>
+          )}
+        </>
       )}
-
-      {showTemplateLibrary && (
-        <TemplateLibrary
-          templates={templates}
-          onClose={() => setShowTemplateLibrary(false)}
-          onApply={async template => {
-            try {
-              await applyTemplate(template.id, setDraftConfig);
-              success("Template applied successfully");
-              setShowTemplateLibrary(false);
-            } catch (err) {
-              error("Failed to apply template");
-            }
-          }}
-          onDelete={async templateId => {
-            try {
-              await deleteTemplate(templateId);
-              success("Template deleted successfully");
-            } catch (err) {
-              error("Failed to delete template");
-            }
-          }}
-          onDuplicate={async templateId => {
-            try {
-              await duplicateTemplate(templateId);
-              success("Template duplicated successfully");
-            } catch (err) {
-              error("Failed to duplicate template");
-            }
-          }}
-        />
-      )}
-
-      {/* TOASTS */}
-      {toasts.map(toast => (
-        <Toast
-          key={toast.id}
-          message={toast.message}
-          type={toast.type}
-          onClose={() => removeToast(toast.id)}
-        />
-      ))}
     </div>
-    </ManagementLayout>
   );
 }

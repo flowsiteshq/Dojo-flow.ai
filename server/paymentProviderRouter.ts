@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { router, orgScopedProcedure, publicProcedure } from './_core/trpc'
+import { router } from './_core/trpc'
+import { billingOwnerProcedure } from './commerceAccess'
 import { TRPCError } from '@trpc/server'
 import {
   getPaymentProviderConnection,
@@ -97,7 +98,7 @@ async function testFluidPayConnection(
 
 export const paymentProviderRouter = router({
   // Get current payment provider status (tenant-scoped)
-  getStatus: orgScopedProcedure
+  getStatus: billingOwnerProcedure
     .query(async ({ ctx }) => {
       const orgId = ctx.currentOrganizationId
       if (!orgId) {
@@ -133,7 +134,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Test connection with provided credentials (before saving)
-  testConnection: orgScopedProcedure
+  testConnection: billingOwnerProcedure
     .input(z.object({
       publicKey: z.string().min(1, 'Public key is required'),
       secretKey: z.string().min(1, 'Secret key is required'),
@@ -156,7 +157,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Connect FluidPay (save credentials)
-  connect: orgScopedProcedure
+  connect: billingOwnerProcedure
     .input(z.object({
       publicKey: z.string().min(1, 'Public key is required'),
       secretKey: z.string().min(1, 'Secret key is required'),
@@ -217,7 +218,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Disconnect FluidPay
-  disconnect: orgScopedProcedure
+  disconnect: billingOwnerProcedure
     .mutation(async ({ ctx }) => {
       const orgId = ctx.currentOrganizationId
       if (!orgId) {
@@ -235,7 +236,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Re-verify existing connection
-  reverify: orgScopedProcedure
+  reverify: billingOwnerProcedure
     .mutation(async ({ ctx }) => {
       const orgId = ctx.currentOrganizationId
       if (!orgId) {
@@ -275,7 +276,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Rotate keys (update with new credentials)
-  rotateKeys: orgScopedProcedure
+  rotateKeys: billingOwnerProcedure
     .input(z.object({
       publicKey: z.string().min(1, 'Public key is required'),
       secretKey: z.string().min(1, 'Secret key is required'),
@@ -320,7 +321,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Get recent webhook events
-  getEvents: orgScopedProcedure
+  getEvents: billingOwnerProcedure
     .input(z.object({
       limit: z.number().min(1).max(100).default(10),
     }).optional())
@@ -341,7 +342,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Update billing settings
-  updateBillingSettings: orgScopedProcedure
+  updateBillingSettings: billingOwnerProcedure
     .input(z.object({
       recurringEnabled: z.boolean().optional(),
       billingCadence: z.enum(['monthly', 'weekly', 'custom']).optional(),
@@ -388,7 +389,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Send test webhook event (for testing mode)
-  sendTestEvent: orgScopedProcedure
+  sendTestEvent: billingOwnerProcedure
     .mutation(async ({ ctx }) => {
       const orgId = ctx.currentOrganizationId
       if (!orgId) {
@@ -416,7 +417,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Run $1 auth test (sandbox only)
-  runAuthTest: orgScopedProcedure
+  runAuthTest: billingOwnerProcedure
     .mutation(async ({ ctx }) => {
       const orgId = ctx.currentOrganizationId
       if (!orgId) {
@@ -462,7 +463,7 @@ export const paymentProviderRouter = router({
             payment_method: {
               card: {
                 number: '4111111111111111', // Test card
-                expiration_date: '12/25',
+                expiration_date: '12/' + String(new Date().getUTCFullYear()+2).slice(-2),
                 cvc: '123',
               },
             },
@@ -477,14 +478,16 @@ export const paymentProviderRouter = router({
         
         if (response.ok && data.status === 'success') {
           // Void the authorization immediately
-          if (data.data?.id) {
-            await fetch(`${baseUrl}/transaction/${data.data.id}/void`, {
+          if (!data.data?.id) return {success:false,message:'No test authorization ID received.'}
+          {
+            const reversal=await fetch(`${baseUrl}/transaction/${data.data.id}/void`, {
               method: 'POST',
               headers: {
                 'Authorization': secretKey,
                 'Content-Type': 'application/json',
               },
             })
+            if(!reversal.ok || (await reversal.json()).status!=='success') return {success:false,message:'Could not confirm the sandbox authorization was voided.'}
           }
           
           return {
@@ -508,7 +511,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Get dual pricing settings
-  getDualPricingSettings: orgScopedProcedure
+  getDualPricingSettings: billingOwnerProcedure
     .query(async ({ ctx }) => {
       const orgId = ctx.currentOrganizationId
       if (!orgId) {
@@ -529,7 +532,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Update dual pricing settings
-  updateDualPricingSettings: orgScopedProcedure
+  updateDualPricingSettings: billingOwnerProcedure
     .input(z.object({
       enabled: z.boolean().optional(),
       posEnabled: z.boolean().optional(),
@@ -566,7 +569,7 @@ export const paymentProviderRouter = router({
     }),
 
   // Calculate dual pricing for a given amount
-  calculateDualPrice: orgScopedProcedure
+  calculateDualPrice: billingOwnerProcedure
     .input(z.object({
       baseAmount: z.number().positive(), // Amount in cents
       context: z.enum(['pos', 'subscription', 'invoice']).optional(),

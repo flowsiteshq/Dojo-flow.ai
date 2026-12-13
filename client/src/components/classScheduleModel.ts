@@ -4,7 +4,7 @@ export const FULL_DAYS=["Monday","Tuesday","Wednesday","Thursday","Friday","Satu
 export const PERIODS=[{id:"morning",label:"Morning",range:"Before 12 PM",start:"09:00",end:"09:45"},{id:"afternoon",label:"Afternoon",range:"12 PM – 5 PM",start:"15:00",end:"15:45"},{id:"evening",label:"Evening",range:"5 PM onwards",start:"18:00",end:"18:45"}] as const;
 export type Period=typeof PERIODS[number]["id"];
 export interface ScheduleClass {
- id:number;name:string;program?:string|null;type?:string|null;level?:string|null;instructor?:string|null;instructorId?:number|null;dayOfWeek?:string|null;day_of_week?:string|null;schedule?:string|null;startTime?:string|null;endTime?:string|null;start_time?:string|null;end_time?:string|null;time?:string|null;room?:string|null;capacity?:number|null;enrolled?:number|null;is_unlimited_capacity?:boolean|number;createdAt?:string|Date|null;recurringPattern?:string|null;monthly_cost?:number|string|null;floorPlanId?:number|null;
+ id:number;name:string;program?:string|null;type?:string|null;level?:string|null;instructor?:string|null;instructorId?:number|null;dayOfWeek?:string|null;day_of_week?:string|null;schedule?:string|null;startTime?:string|null;endTime?:string|null;start_time?:string|null;end_time?:string|null;time?:string|null;room?:string|null;capacity?:number|null;enrolled?:number|null;is_unlimited_capacity?:boolean|number;createdAt?:string|Date|null;recurringPattern?:string|null;notes?:string|null;monthly_cost?:number|string|null;floorPlanId?:number|null;
 }
 export function parseClassDays(input:unknown):Weekday[]{
  let values:unknown[];
@@ -55,3 +55,18 @@ export function scheduleStats(classes:ScheduleClass[]){
  return {total:classes.length,enrollments,average:classes.length?Math.round(enrollments/classes.length):0,capacityPercent:capacity?Math.round(booked/capacity*100):null};
 }
 export function programTone(name:string){let n=0;for(const c of name)n=(n*31+c.charCodeAt(0))|0;return Math.abs(n)%5;}
+
+export function classConflicts(classes: ScheduleClass[], draft: ScheduleClass) {
+ const days=classDays(draft),slot=readClassTimes(draft);
+ const normalize=(value?:string|null)=>value?.trim().toLowerCase();
+ return classes.flatMap(c=>{
+  if (c.id===draft.id || (c.recurringPattern&&c.recurringPattern!=="weekly") || !days.some(day=>classDays(c).includes(day))) return [];
+  const other=readClassTimes(c);
+  if (!other.start||!other.end||!slot.start||!slot.end||slot.start>=other.end||slot.end<=other.start) return [];
+  const instructor=(draft.instructorId&&c.instructorId)?draft.instructorId===c.instructorId:
+    !!normalize(draft.instructor)&&normalize(draft.instructor)===normalize(c.instructor);
+  const room=(draft.floorPlanId&&c.floorPlanId)?draft.floorPlanId===c.floorPlanId:
+    !!normalize(draft.room)&&normalize(draft.room)===normalize(c.room);
+  return instructor||room?[{id:c.id,reason:room&&instructor?"Instructor and room":instructor?"Instructor":"Room",name:c.name,time:classTimeLabel(c)}]:[];
+ });
+}

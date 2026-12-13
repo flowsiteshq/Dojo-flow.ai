@@ -201,35 +201,8 @@ export function KaiTutorialProvider({ children }: { children: ReactNode }) {
     }
   }, [location]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Auto-launch on first visit (spec §3) ──────────────────────────────────────────────────
-
-  useEffect(() => {
-    if (!activeModule || activeModule === "students") return; // Students guidance is opt-in via Kai or the non-blocking help offer.
-    if (isRunningRef.current) return;
-    if (completedModules[activeModule]) return;
-
-    // Don't wait forever for the DB — if query errors or takes >3s, launch anyway.
-    // If the DB later returns "completed", the tutorial will be skipped on the next visit.
-    const isDbReady = tutorialStatus.isFetched || tutorialStatus.isError;
-
-    if (isDbReady) {
-      const t = setTimeout(() => {
-        if (!isRunningRef.current && !completedModules[activeModule]) {
-          startTutorial(activeModule);
-        }
-      }, 1500);
-      return () => clearTimeout(t);
-    } else {
-      // Fallback: launch after 4s regardless of DB state
-      const fallback = setTimeout(() => {
-        if (!isRunningRef.current && !completedModules[activeModule]) {
-          startTutorial(activeModule);
-        }
-      }, 4000);
-      return () => clearTimeout(fallback);
-    }
-  }, [activeModule, tutorialStatus.isFetched, tutorialStatus.isError, completedModules]); // eslint-disable-line react-hooks/exhaustive-deps
-
+  // Never block an active workspace on initial load or a failed status request.
+  // Guidance starts only in response to a user request.
   // ── Ghost mode: 15s inactivity (spec §11) ────────────────────────────────────
 
   useEffect(() => {

@@ -144,3 +144,12 @@
 
 .df-class-dialog[data-class-theme="dark"] :is(.text-white\/20,.text-white\/30,.text-white\/40,.text-white\/50),.df-class-dialog[data-class-theme="cinematic"] :is(.text-white\/20,.text-white\/30,.text-white\/40,.text-white\/50){color:var(--cw-muted)!important;}
 .df-class-dialog[data-class-theme="light"] :is(.text-gray-400,.text-gray-500){color:var(--cw-muted)!important;}
+.df-agenda{padding:clamp(12px,2vw,22px);display:grid;gap:15px;}
+.df-agenda article{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--cw-border);padding:0 0 16px;overflow-wrap:anywhere;}
+.df-agenda article strong{color:var(--cw-accent)!important;font-size:13px;}
+.df-agenda article h3{color:var(--cw-ink)!important;font-size:18px;font-weight:650;}
+.df-agenda article span,.df-agenda p{color:var(--cw-muted)!important;font-size:14px;}
+.df-agenda article>div:last-child{display:flex;align-items:center;flex-wrap:wrap;gap:8px;}
+.df-agenda .df-class-tabs{display:flex;flex-wrap:nowrap;}
+.df-agenda .df-class-tabs button{flex:1;padding:9px 2px;}
+@media(max-width:760px){.df-class-toolbar .df-class-tabs{display:flex;width:100%;}.df-class-toolbar .df-class-tabs button{padding:10px 4px;flex:1;}.df-class-toolbar .df-class-tabs svg{display:none;}}

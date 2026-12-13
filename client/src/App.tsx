@@ -1,4 +1,4 @@
-import { Suspense, useState, useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import './App.css';
 import { Toaster } from "@/components/ui/sonner";
@@ -9,7 +9,7 @@ import { ThemeProvider } from "./contexts/ThemeContext";
 import { FocusModeProvider } from "./contexts/FocusModeContext";
 import { EnvironmentProvider } from "./contexts/EnvironmentContext";
 import { KioskProvider } from "./contexts/KioskContext";
-import { AppShellGuard } from "./components/AppShellGuard";
+
 import { DebugOverlay } from "./components/DebugOverlay";
 import { CreditsRefreshOnReturn } from "./components/CreditsRefreshOnReturn";
 import { BillingReturnHandler } from "./components/BillingReturnHandler";
@@ -17,65 +17,28 @@ import { ModalProvider } from "./contexts/ModalContext";
 import { appRoutes } from "./routes/appRoutes";
 import { IndustryEnvironmentInitializer } from "./components/IndustryEnvironmentInitializer";
 import { CookieNotice } from "./components/CookieNotice";
-import { SplashLoader } from "./components/SplashLoader";
-import { trpc } from "@/lib/trpc";
-
-// Public routes where auth errors are expected and should not be logged
-const PUBLIC_ROUTES = [
-  '/',
-  '/public', '/public-old', '/schools', '/fitness', '/studios', '/kai-onboarding', '/welcome',
-  '/owner', '/staff/login', '/student-login', '/login', '/forgot-password', '/reset-password', '/select-organization',
-  '/onboarding', '/owner/onboarding', '/onboarding/setup',
-  '/kiosk', '/kiosk-home', '/kiosk-live', '/checkin',
-  '/lead-capture', '/lead-capture-location', '/locations',
-  '/student', '/enrollment', '/waiver', '/payment', '/new-visitor', '/events', '/shop', '/referral', '/feedback',
-];
-
-// ─── Splash-aware root component ─────────────────────────────────────────────
-// Sits inside the tRPC provider so it can call trpc.auth.me directly.
+import {independentSession} from "./routes/access";
+import {matchPath} from "react-router-dom";
 function AppWithSplashInner() {
-  const location = useLocation();
-  const isPublicRoute = PUBLIC_ROUTES.some(
-    r => location.pathname === r || location.pathname.startsWith(r + '/')
-  );
-  // Use the auth.me query to determine when the app is truly ready.
-  // We set staleTime to 0 so it always fires on first mount.
-  const { isLoading: authLoading } = trpc.auth.me.useQuery(undefined, {
-    retry: false,
-    refetchOnWindowFocus: false,
-    // Suppress error reporting on public/login pages where UNAUTHORIZED is expected
-    meta: { suppressError: isPublicRoute },
-  });
-
-  // Give the splash a minimum display time of 800 ms so it never flashes.
-  const [minTimePassed, setMinTimePassed] = useState(false);
-  useEffect(() => {
-    const t = setTimeout(() => setMinTimePassed(true), 800);
-    return () => clearTimeout(t);
-  }, []);
-
-  const appReady = !authLoading && minTimePassed;
-
+  const {pathname}=useLocation();
+  const publicPage=independentSession(pathname);
+  useEffect(()=>{
+    const route=appRoutes.find(r=>matchPath(r.path,pathname));
+    document.title=route?.label&&pathname!=="/"?route.label+" · DojoFlow":"DojoFlow";
+    window.scrollTo(0,0);
+  },[pathname]);
   return (
-    <>
-      <SplashLoader ready={appReady} />
-      <div id="app-shell">
-        <IndustryEnvironmentInitializer />
-        <DebugOverlay />
-        <CreditsRefreshOnReturn />
-        <BillingReturnHandler />
-        <AppShellGuard>
-          <Suspense fallback={null}>
-            <Routes>
-              {appRoutes.map((route, index) => (
-                <Route key={route.path || index} path={route.path} element={route.element} />
-              ))}
-            </Routes>
-          </Suspense>
-        </AppShellGuard>
-        <CookieNotice />
-      </div>
-    </>
+    <div id="app-shell">
+      {!publicPage&&<IndustryEnvironmentInitializer/>}
+      {import.meta.env.DEV&&<DebugOverlay/>}
+      {!publicPage&&<><CreditsRefreshOnReturn/><BillingReturnHandler/></>}
+      <ErrorBoundary key={pathname}>
+        <Suspense fallback={<div role="status" className="df-loading">Opening DojoFlow…</div>}>
+          <Routes>{appRoutes.map(route=><Route key={route.path} path={route.path} element={route.element}/>)}</Routes>
+        </Suspense>
+      </ErrorBoundary>
+      <CookieNotice/>
+    </div>
   );
 }
 
@@ -93,7 +56,7 @@ function AppWithSplash() {
 // - If you want to make theme switchable, pass `switchable` ThemeProvider and use `useTheme` hook
 
 function App() {
-  console.log('DojoFlow - App component rendering');
+
   return (
     <ErrorBoundary>
       <ThemeProvider

@@ -1,7 +1,10 @@
 import mysql from "mysql2/promise";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, and, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
-import { InsertUser, users, staffPins, InsertStaffPin, studentMessages, studentMessageAttachments, InsertStudentMessage, students } from "../drizzle/schema";
+import { users, staffPins, studentMessages, studentMessageAttachments, students } from "../drizzle/schema";
+type InsertUser = typeof users.$inferInsert;
+type InsertStaffPin = typeof staffPins.$inferInsert;
+type InsertStudentMessage = typeof studentMessages.$inferInsert;
 import { ENV } from './_core/env';
 import * as schema from "../drizzle/schema";
 import { DEFAULT_KIOSK_CONFIG } from '../shared/kioskConfig';
@@ -14,7 +17,7 @@ function getDefaultKioskSettings() {
 // Type alias for compatibility
 type KioskSettings = typeof DEFAULT_KIOSK_CONFIG;
 
-let _db: ReturnType<typeof drizzle> | null = null;
+let _db: ReturnType<typeof drizzle<typeof schema, mysql.Pool>> | null = null;
 let _pool: mysql.Pool | null = null;
 
 // TiDB Serverless (and some Railway MySQL versions) reject parameterized LIMIT
@@ -252,172 +255,46 @@ export async function deleteStaffPin(id: number) {
 import { getDashboardAlerts } from "./alertsHelper";
 
 export async function getDashboardStats(organizationId?: number | null) {
-  try {
-    const db = await getDb();
-    if (!db) return null;
-  
-  // If no organization is provided, return zeros (no fake data for new accounts)
-  if (!organizationId) {
-    return {
-      total_students: 0,
-      monthly_revenue: 0,
-      total_leads: 0,
-      todays_classes: []
-    };
-  }
-  
-  const { students, leads, classes, attendance, enrollments } = await import("../drizzle/schema");
-  const { eq, count, and, gte, lte } = await import("drizzle-orm");
-  
-  // Filter by organization for multi-tenancy
-  // Count ALL students for the organization (not just active) to match the Students page
-  const studentCondition = eq(students.organizationId, organizationId);
-  const leadCondition = eq(leads.organizationId, organizationId);
-  const classCondition = and(eq(classes.isActive, 1), eq(classes.organizationId, organizationId));
-  
-  const totalStudents = await db.select({ count: count() }).from(students).where(studentCondition);
-  const totalLeads = await db.select({ count: count() }).from(leads).where(leadCondition);
-  const todaysClasses = await db.select().from(classes).where(classCondition).limit(10);
-  
-  const activeStudentsResult = await db.select({ count: count() }).from(students).where(
-    and(
-      eq(students.organizationId, organizationId),
-      eq(students.status, 'Active')
-    )
-  );
-  
-  // Today's attendance (check-ins)
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  
-  const todayAttendanceResult = await db.select({ count: count() }).from(attendance).where(
-    and(
-      gte(attendance.checkInTime, todayStart.toISOString()),
-      lte(attendance.checkInTime, todayEnd.toISOString()),
-      eq(attendance.status, 'present')
-    )
-  );
-  
-  // New leads (today)
-  const newLeadsResult = await db.select({ count: count() }).from(leads).where(
-    and(
-      eq(leads.organizationId, organizationId),
-      gte(leads.createdAt, todayStart.toISOString())
-    )
-  );
-  
-  // New enrollments (approved, this week)
-  const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-  const newEnrollmentsResult = await db.select({ count: count() }).from(enrollments).where(
-    and(
-      eq(enrollments.status, 'approved'),
-      gte(enrollments.createdAt, weekAgo.toISOString())
-    )
-  );
-  
-  // Trials scheduled (leads in trial_scheduled stage)
-  const trialsScheduledResult = await db.select({ count: count() }).from(leads).where(
-    and(
-      eq(leads.organizationId, organizationId),
-      eq(leads.stage, 'trial_scheduled')
-    )
-  );
-  
-  // Get alerts
-  const alerts = await getDashboardAlerts(organizationId);
-  
-  return {
-    total_students: totalStudents[0]?.count || 0,
-    active_students: activeStudentsResult[0]?.count || 0,
-    todays_attendance: todayAttendanceResult[0]?.count || 0,
-    new_leads: newLeadsResult[0]?.count || 0,
-    trials_scheduled: trialsScheduledResult[0]?.count || 0,
-    new_enrollments: newEnrollmentsResult[0]?.count || 0,
-    monthly_revenue: 12500, // TODO: Calculate from billing data
-    total_leads: totalLeads[0]?.count || 0,
-    alerts: alerts,
-    todays_classes: todaysClasses.map(c => ({
-      name: c.name,
-      time: c.time,
-      enrolled: c.enrolled
-    }))
-  };
-  } catch (error) {
-    console.error('[getDashboardStats] Error:', error);
-    // Return safe defaults on error
-    return {
-      total_students: 0,
-      active_students: 0,
-      todays_attendance: 0,
-      new_leads: 0,
-      trials_scheduled: 0,
-      new_enrollments: 0,
-      monthly_revenue: 0,
-      total_leads: 0,
-      alerts: [],
-      todays_classes: []
-    };
-  }
-}
-
-// Get kiosk check-ins
-export async function getKioskCheckIns() {
-  const db = await getDb();
-  if (!db) return [];
-  
-  const { kioskCheckIns } = await import("../drizzle/schema");
-  const { gte } = await import("drizzle-orm");
-  
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  
-  const checkIns = await db.select().from(kioskCheckIns).where(gte(kioskCheckIns.timestamp, today));
-  return checkIns;
-}
-
-// Get kiosk visitors
-export async function getKioskVisitors() {
-  const db = await getDb();
-  if (!db) return [];
-  
-  const { kioskVisitors } = await import("../drizzle/schema");
-  const { gte } = await import("drizzle-orm");
-  
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  
-  const visitors = await db.select().from(kioskVisitors).where(gte(kioskVisitors.timestamp, today));
-  return visitors;
-}
-
-// Get kiosk waivers
-export async function getKioskWaivers() {
-  const db = await getDb();
-  if (!db) return [];
-  
-  const { kioskWaivers } = await import("../drizzle/schema");
-  const { gte } = await import("drizzle-orm");
-  
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  
-  const waivers = await db.select().from(kioskWaivers).where(gte(kioskWaivers.timestamp, today));
-  return waivers;
+  const db=await getDb();
+  if(!organizationId||!db)throw new Error("Select an available school.");
+  const {students,leads,classes,classSessions,organizations,studentAttendance,studentTuition}=await import("../drizzle/schema");
+  const {eq,count,and,gte,lt,ne,or,isNull,sum}=await import("drizzle-orm");
+  const {schoolDate,scheduledOccurrences}=await import("./kaiOverview");
+  const [school]=await db.select({tz:organizations.timezone}).from(organizations).where(eq(organizations.id,organizationId));
+  const today=schoolDate(new Date(),school.tz);
+  const plus=(n:number)=>new Date(Date.parse(today+"T12:00:00Z")+n*86400000).toISOString().slice(0,10);
+  const month=today.slice(0,7)+"-01",next=new Date(Date.UTC(Number(today.slice(0,4)),Number(today.slice(5,7)),1)).toISOString().slice(0,10);
+  const roster=eq(students.organizationId,organizationId),pipeline=and(eq(leads.organizationId,organizationId),or(isNull(leads.source),ne(leads.source,"Fictitious - Lead Orbit Test")));
+  const [members,prospects,courses,sessions,[attendance],[paid],alerts]=await Promise.all([
+    db.select({status:students.status,createdAt:students.createdAt}).from(students).where(roster),
+    db.select({stage:leads.stage,createdAt:leads.createdAt}).from(leads).where(pipeline),
+    db.select().from(classes).where(and(eq(classes.organizationId,organizationId),eq(classes.isActive,1))).orderBy(classes.startTime),
+    db.select({classId:classSessions.classId,sessionDate:classSessions.sessionDate,status:classSessions.status}).from(classSessions)
+      .innerJoin(classes,eq(classes.id,classSessions.classId)).where(and(eq(classes.organizationId,organizationId),gte(classSessions.sessionDate,today),lt(classSessions.sessionDate,plus(1)))),
+    db.select({n:count()}).from(studentAttendance).innerJoin(students,eq(students.id,studentAttendance.studentId))
+      .where(and(roster,eq(studentAttendance.status,"attended"),gte(studentAttendance.classDate,today),lt(studentAttendance.classDate,plus(1)))),
+    db.select({total:sum(studentTuition.amount)}).from(studentTuition).innerJoin(students,eq(students.id,studentTuition.studentId))
+      .where(and(roster,eq(studentTuition.status,"paid"),gte(studentTuition.paidDate,month),lt(studentTuition.paidDate,next))),
+    getDashboardAlerts(organizationId),
+  ]);
+  const since=plus(-6);
+  return {total_students:members.length,active_students:members.filter(m=>m.status==="Active").length,
+    new_enrollments:members.filter(m=>m.createdAt>=since&&m.status==="Active").length,
+    total_leads:prospects.length,new_leads:prospects.filter(p=>p.createdAt.slice(0,10)===today).length,
+    trials_scheduled:prospects.filter(p=>p.stage==="trial_scheduled").length,todays_attendance:attendance.n,
+    monthly_revenue:Number(paid.total??0)/100,alerts,
+    todays_classes:scheduledOccurrences(courses,sessions,today).todayClasses.map(c=>({name:c.name,time:c.startTime||c.time,enrolled:c.enrolled}))};
 }
 
 // Search students by name, phone, or email
 export async function searchStudents(query: string, organizationId?: number | null) {
-  console.log('[searchStudents] Query:', query, 'OrgId:', organizationId);
   const db = await getDb();
   if (!db) {
-    console.log('[searchStudents] Database not available');
     return [];
   }
   
   // If no organization is provided, return empty results (no fake data for new accounts)
   if (!organizationId) {
-    console.log('[searchStudents] No organization, returning empty results');
     return [];
   }
   
@@ -425,7 +302,6 @@ export async function searchStudents(query: string, organizationId?: number | nu
   const { or, like, sql, and, eq } = await import("drizzle-orm");
   
   const searchPattern = `%${query}%`;
-  console.log('[searchStudents] Search pattern:', searchPattern);
   
   // Search conditions
   const searchConditions = or(
@@ -442,9 +318,7 @@ export async function searchStudents(query: string, organizationId?: number | nu
   
   const results = await db.select().from(students).where(whereCondition).limit(10);
   
-  console.log('[searchStudents] Results count:', results.length);
   if (results.length > 0) {
-    console.log('[searchStudents] First result:', results[0].firstName, results[0].lastName);
   }
   
   return results;
@@ -496,224 +370,8 @@ export async function getStudentByEmail(email: string) {
   return null;
 }
 
-// Get student portal data by student ID
-export async function getStudentPortalData(studentId: number) {
-  const db = await getDb();
-  if (!db) return null;
-  
-  const { students, beltProgress, studentAttendance, classEnrollments, classes, kioskCheckIns } = await import("../drizzle/schema");
-  const { eq, desc, gte, and, sql } = await import("drizzle-orm");
-  
-  // Get student info
-  const studentResult = await db.select().from(students).where(eq(students.id, studentId)).limit(1);
-  if (studentResult.length === 0) return null;
-  const student = studentResult[0];
-  
-  // Get or create belt progress
-  let progress = await db.select().from(beltProgress).where(eq(beltProgress.studentId, studentId)).limit(1);
-  if (progress.length === 0) {
-    // Create default belt progress
-    await db.insert(beltProgress).values({
-      studentId,
-      currentBelt: student.beltRank || 'White',
-      nextBelt: getNextBelt(student.beltRank || 'White'),
-      progressPercent: 0,
-      qualifiedClasses: 0,
-      classesRequired: 20,
-      qualifiedAttendance: 0,
-      attendanceRequired: 80,
-      isEligible: 0
-    });
-    progress = await db.select().from(beltProgress).where(eq(beltProgress.studentId, studentId)).limit(1);
-  }
-  
-  // Get attendance records for this month
-  const startOfMonth = new Date();
-  startOfMonth.setDate(1);
-  startOfMonth.setHours(0, 0, 0, 0);
-  
-  const attendanceRecords = await db.select()
-    .from(studentAttendance)
-    .where(and(
-      eq(studentAttendance.studentId, studentId),
-      gte(studentAttendance.classDate, startOfMonth)
-    ))
-    .orderBy(desc(studentAttendance.classDate))
-    .limit(50);
-  
-  // Get check-ins from kiosk for this month
-  let checkIns: Array<{ timestamp: Date | null }> = [];
-  try {
-    const checkInsResult = await db.select()
-      .from(kioskCheckIns)
-      .where(eq(kioskCheckIns.studentId, studentId))
-      .orderBy(desc(kioskCheckIns.timestamp))
-      .limit(50);
-    // Filter by date in JS to avoid SQL date comparison issues
-    checkIns = checkInsResult.filter(ci => {
-      if (!ci.timestamp) return false;
-      return new Date(ci.timestamp) >= startOfMonth;
-    });
-  } catch (e) {
-    console.error('Error fetching check-ins:', e);
-    checkIns = [];
-  }
-  
-  // Get enrolled classes
-  const enrollments = await db.select({
-    enrollment: classEnrollments,
-    class: classes
-  })
-    .from(classEnrollments)
-    .leftJoin(classes, eq(classEnrollments.classId, classes.id))
-    .where(and(
-      eq(classEnrollments.studentId, studentId),
-      eq(classEnrollments.status, 'active')
-    ));
-  
-  // Calculate weekly training data
-  const weeklyTraining = calculateWeeklyTraining(checkIns);
-  
-  // Get upcoming classes (next 7 days)
-  const upcomingClasses = enrollments.map(e => ({
-    id: e.class?.id,
-    name: e.class?.name,
-    time: e.class?.time,
-    dayOfWeek: e.class?.dayOfWeek,
-    instructor: e.class?.instructor
-  })).filter(c => c.id);
-  
-  return {
-    student,
-    beltProgress: progress[0],
-    attendanceRecords,
-    checkInsThisMonth: checkIns.length,
-    weeklyTraining,
-    enrolledClasses: upcomingClasses
-  };
-}
-
-// Helper to get next belt in progression
-function getNextBelt(currentBelt: string): string {
-  const beltOrder = ['White', 'Yellow', 'Orange', 'Green', 'Brown', 'Blue', 'Purple', 'Red', 'Black'];
-  const currentIndex = beltOrder.findIndex(b => b.toLowerCase() === currentBelt.toLowerCase());
-  if (currentIndex === -1 || currentIndex >= beltOrder.length - 1) {
-    return currentBelt; // Already at highest or unknown belt
-  }
-  return beltOrder[currentIndex + 1];
-}
-
-// Helper to calculate weekly training data
-function calculateWeeklyTraining(checkIns: Array<{ timestamp: Date | null }>) {
-  const days = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-  const today = new Date();
-  const startOfWeek = new Date(today);
-  startOfWeek.setDate(today.getDate() - today.getDay() + 1); // Monday
-  startOfWeek.setHours(0, 0, 0, 0);
-  
-  const weeklyData = days.map((day, index) => {
-    const dayDate = new Date(startOfWeek);
-    dayDate.setDate(startOfWeek.getDate() + index);
-    
-    const attended = checkIns.some(ci => {
-      if (!ci.timestamp) return false;
-      const checkInDate = new Date(ci.timestamp);
-      return checkInDate.toDateString() === dayDate.toDateString();
-    });
-    
-    const isToday = dayDate.toDateString() === today.toDateString();
-    
-    return { day, attended, isToday };
-  });
-  
-  return weeklyData;
-}
-
-// Update belt progress after check-in
-export async function updateBeltProgressAfterCheckIn(studentId: number) {
-  const db = await getDb();
-  if (!db) return;
-  
-  const { beltProgress, kioskCheckIns } = await import("../drizzle/schema");
-  const { eq, gte, and, count } = await import("drizzle-orm");
-  
-  // Get current belt progress
-  const progress = await db.select().from(beltProgress).where(eq(beltProgress.studentId, studentId)).limit(1);
-  if (progress.length === 0) return;
-  
-  const currentProgress = progress[0];
-  
-  // Count check-ins since last promotion (or all time if no promotion)
-  const sinceDate = currentProgress.lastPromotionDate || new Date('2000-01-01');
-  
-  const checkInCount = await db.select({ count: count() })
-    .from(kioskCheckIns)
-    .where(and(
-      eq(kioskCheckIns.studentId, studentId),
-      gte(kioskCheckIns.timestamp, sinceDate)
-    ));
-  
-  const qualifiedClasses = checkInCount[0]?.count || 0;
-  const classesRequired = currentProgress.classesRequired || 20;
-  const progressPercent = Math.min(100, Math.round((qualifiedClasses / classesRequired) * 100));
-  
-  // Calculate attendance percentage (simplified - based on expected classes per month)
-  const expectedClassesPerMonth = 12; // 3 classes per week
-  const startOfMonth = new Date();
-  startOfMonth.setDate(1);
-  startOfMonth.setHours(0, 0, 0, 0);
-  
-  const monthlyCheckIns = await db.select({ count: count() })
-    .from(kioskCheckIns)
-    .where(and(
-      eq(kioskCheckIns.studentId, studentId),
-      gte(kioskCheckIns.timestamp, startOfMonth)
-    ));
-  
-  const monthlyCount = monthlyCheckIns[0]?.count || 0;
-  const dayOfMonth = new Date().getDate();
-  const expectedSoFar = Math.ceil((dayOfMonth / 30) * expectedClassesPerMonth);
-  const qualifiedAttendance = expectedSoFar > 0 ? Math.min(100, Math.round((monthlyCount / expectedSoFar) * 100)) : 0;
-  
-  const isEligible = qualifiedAttendance >= (currentProgress.attendanceRequired || 80) && progressPercent >= 100;
-  
-  // Update belt progress
-  await db.update(beltProgress)
-    .set({ 
-      qualifiedClasses,
-      progressPercent,
-      qualifiedAttendance,
-      isEligible: isEligible ? 1 : 0,
-      updatedAt:new Date().toISOString()
-     })
-    .where(eq(beltProgress.studentId, studentId));
-}
-
-// Get student attendance history
-export async function getStudentAttendanceHistory(studentId: number, limit = 30) {
-  const db = await getDb();
-  if (!db) return [];
-  
-  const { studentAttendance, kioskCheckIns } = await import("../drizzle/schema");
-  const { eq, desc } = await import("drizzle-orm");
-  
-  // Get from student_attendance table
-  const attendance = await db.select()
-    .from(studentAttendance)
-    .where(eq(studentAttendance.studentId, studentId))
-    .orderBy(desc(studentAttendance.classDate))
-    .limit(limit);
-  
-  // Also get from kiosk check-ins as backup
-  const checkIns = await db.select()
-    .from(kioskCheckIns)
-    .where(eq(kioskCheckIns.studentId, studentId))
-    .orderBy(desc(kioskCheckIns.timestamp))
-    .limit(limit);
-  
-  return { attendance, checkIns };
-}
-
+// Portal attendance comes from student_attendance via the authenticated member
+// router. Kiosk visits alone never count as classes toward a promotion.
 // Create student portal account
 export async function createStudentAccount(studentId: number, email: string, passwordHash: string) {
   const db = await getDb();
@@ -785,6 +443,10 @@ export async function verifyStudentLogin(email: string, password: string) {
 // Belt Test Functions
 // ============================================
 
+function mysqlUtc(value: Date) {
+  return value.toISOString().slice(0, 19).replace("T", " ");
+}
+
 // Get upcoming belt tests for a student's next belt level
 export async function getUpcomingBeltTests(nextBelt: string) {
   const db = await getDb();
@@ -800,7 +462,7 @@ export async function getUpcomingBeltTests(nextBelt: string) {
     .where(and(
       eq(beltTests.beltLevel, nextBelt),
       eq(beltTests.status, 'open'),
-      gte(beltTests.testDate, now)
+      gte(beltTests.testDate, mysqlUtc(now))
     ))
     .orderBy(beltTests.testDate);
   
@@ -819,7 +481,7 @@ export async function getAllUpcomingBeltTests() {
   
   const tests = await db.select()
     .from(beltTests)
-    .where(gte(beltTests.testDate, now))
+    .where(gte(beltTests.testDate, mysqlUtc(now)))
     .orderBy(beltTests.testDate);
   
   return tests;
@@ -861,7 +523,7 @@ export async function createBeltTest(data: {
   const result = await db.insert(beltTests).values({
     name: data.name,
     beltLevel: data.beltLevel,
-    testDate: data.testDate,
+    testDate: mysqlUtc(data.testDate),
     startTime: data.startTime,
     endTime: data.endTime,
     location: data.location,
@@ -940,18 +602,18 @@ export async function checkBeltTestEligibility(studentId: number, testId: number
   }
   
   // Check attendance requirement
-  if (progress.qualifiedAttendance < test.minAttendanceRequired) {
+  if (progress.qualifiedAttendance < (test.minAttendanceRequired ?? 80)) {
     return { 
       eligible: false, 
-      reason: `Minimum ${test.minAttendanceRequired}% attendance required. Your current attendance: ${progress.qualifiedAttendance}%` 
+      reason: `Minimum ${test.minAttendanceRequired ?? 80}% attendance required. Your current attendance: ${progress.qualifiedAttendance}%`
     };
   }
   
   // Check class requirement
-  if (progress.qualifiedClasses < test.minClassesRequired) {
+  if (progress.qualifiedClasses < (test.minClassesRequired ?? 20)) {
     return { 
       eligible: false, 
-      reason: `Minimum ${test.minClassesRequired} qualified classes required. Your current classes: ${progress.qualifiedClasses}` 
+      reason: `Minimum ${test.minClassesRequired ?? 20} qualified classes required. Your current classes: ${progress.qualifiedClasses}`
     };
   }
   
@@ -1422,7 +1084,7 @@ export async function createPasswordResetToken(studentId: number): Promise<{ tok
     await db.insert(studentPasswordResetTokens).values({
       studentId,
       token,
-      expiresAt,
+      expiresAt: mysqlUtc(expiresAt),
       used: 0,
     });
     
@@ -1454,7 +1116,8 @@ export async function validateResetToken(token: string): Promise<{ valid: boolea
       return { valid: false, error: "This reset link has already been used" };
     }
     
-    if (new Date() > tokenRecord.expiresAt) {
+    const expiry = Date.parse(tokenRecord.expiresAt.replace(" ", "T").replace(/Z?$/, "Z"));
+    if (!Number.isFinite(expiry) || Date.now() >= expiry) {
       return { valid: false, error: "This reset link has expired" };
     }
     
@@ -1951,54 +1614,85 @@ export async function getStudentById(studentId: number) {
 /**
  * Kiosk Settings Helpers
  */
-export async function getKioskSettingsByLocationSlug(kioskSlug: string): Promise<KioskSettings> {
+import { z as kioskZ } from "zod";
+
+// Legacy location JSON and newer device designs share this column. Parse the
+// fields used by these helpers without stripping unrecognized design settings.
+const locationBackground = kioskZ.looseObject({
+  type: kioskZ.enum(["image", "color", "custom", "solid", "preset"]).optional(),
+  imageUrl: kioskZ.string().nullish(),
+  customUrl: kioskZ.string().nullish(),
+  presetKey: kioskZ.string().nullish(),
+  color: kioskZ.string().optional(),
+  blur: kioskZ.number().optional(),
+  dim: kioskZ.number().optional(),
+  vignette: kioskZ.boolean().optional(),
+});
+const locationSettings = kioskZ.looseObject({
+  theme: kioskZ.union([kioskZ.string(), kioskZ.looseObject({
+    mode: kioskZ.string().optional(),
+    primaryColor: kioskZ.string().optional(),
+    accentColor: kioskZ.string().optional(),
+    fontFamily: kioskZ.string().optional(),
+  })]).optional(),
+  appearance: kioskZ.looseObject({ backgroundImageUrl: kioskZ.string().nullish() }).optional(),
+  background: locationBackground.optional(),
+});
+type LocationSettings = kioskZ.infer<typeof locationSettings>;
+type LocationBackground = kioskZ.infer<typeof locationBackground>;
+
+function readLocationSettings(value: unknown): LocationSettings | undefined {
+  try {
+    // Some older MySQL rows contain a JSON string inside serialized JSON.
+    for (let pass = 0; pass < 2 && typeof value === "string"; pass++) {
+      value = JSON.parse(value);
+    }
+    return locationSettings.safeParse(value).data;
+  } catch {
+    return undefined;
+  }
+}
+
+function locationSettingsWithDefaults(value: unknown) {
+  return { ...getDefaultKioskSettings(), ...readLocationSettings(value) };
+}
+
+export async function getKioskSettingsByLocationSlug(kioskSlug: string): Promise<ReturnType<typeof locationSettingsWithDefaults>> {
   const db = await getDb();
   if (!db) return getDefaultKioskSettings();
   try {
     const result = await db.select().from(schema.locations).where(eq(schema.locations.kioskSlug, kioskSlug)).limit(1);
     if (result.length === 0) return getDefaultKioskSettings();
-    const location = result[0];
-    if (!location.kioskSettings) return getDefaultKioskSettings();
-    try {
-      const settings = typeof location.kioskSettings === 'string' ? JSON.parse(location.kioskSettings) : location.kioskSettings;
-      return { ...getDefaultKioskSettings(), ...settings };
-    } catch {
-      return getDefaultKioskSettings();
-    }
+    return locationSettingsWithDefaults(result[0].kioskSettings);
   } catch (error) {
     console.error("[Database] Failed to get kiosk settings:", error);
     return getDefaultKioskSettings();
   }
 }
 
-export async function getKioskSettingsByLocationId(locationId: number): Promise<KioskSettings> {
+export async function getKioskSettingsByLocationId(locationId: number): Promise<ReturnType<typeof locationSettingsWithDefaults>> {
   const db = await getDb();
   if (!db) return getDefaultKioskSettings();
   try {
     const result = await db.select().from(schema.locations).where(eq(schema.locations.id, locationId)).limit(1);
     if (result.length === 0) return getDefaultKioskSettings();
-    const location = result[0];
-    if (!location.kioskSettings) return getDefaultKioskSettings();
-    try {
-      const settings = typeof location.kioskSettings === 'string' ? JSON.parse(location.kioskSettings) : location.kioskSettings;
-      return { ...getDefaultKioskSettings(), ...settings };
-    } catch {
-      return getDefaultKioskSettings();
-    }
+    return locationSettingsWithDefaults(result[0].kioskSettings);
   } catch (error) {
     console.error("[Database] Failed to get kiosk settings:", error);
     return getDefaultKioskSettings();
   }
 }
 
-export async function updateKioskSettings(locationId: number, settings: Partial<KioskSettings>): Promise<boolean> {
+export async function updateKioskSettings(locationId: number, settings: LocationSettings): Promise<boolean> {
   const db = await getDb();
   if (!db) return false;
   try {
     const currentSettings = await getKioskSettingsByLocationId(locationId);
-    const mergedSettings: KioskSettings = {
+    const mergedSettings: LocationSettings = {
       ...currentSettings,
-      theme: settings.theme ? { ...currentSettings.theme, ...settings.theme } : currentSettings.theme,
+      theme: typeof settings.theme === "string" ? settings.theme : settings.theme
+        ? { ...(typeof currentSettings.theme === "object" ? currentSettings.theme : {}), ...settings.theme }
+        : currentSettings.theme,
       background: settings.background ? { ...currentSettings.background, ...settings.background } : currentSettings.background,
       appearance: settings.appearance ? { ...currentSettings.appearance, ...settings.appearance } : currentSettings.appearance,
     };
@@ -2017,30 +1711,18 @@ export async function updateKioskBackgroundImage(locationId: number, imageUrl: s
     return false;
   }
   try {
-    console.log('[DEBUG] updateKioskBackgroundImage - START', { locationId, imageUrl, blur, dim });
-    
+
     // Get raw settings from database without merging defaults
     const location = await db.select().from(schema.locations).where(eq(schema.locations.id, locationId)).limit(1);
     if (location.length === 0) {
       console.error('[DEBUG] updateKioskBackgroundImage - Location not found:', locationId);
       return false;
     }
-    
-    console.log('[DEBUG] updateKioskBackgroundImage - Current DB kioskSettings:', location[0].kioskSettings);
-    
-    let currentSettings: KioskSettings = getDefaultKioskSettings();
-    if (location[0].kioskSettings) {
-      try {
-        const parsed = typeof location[0].kioskSettings === 'string' 
-          ? JSON.parse(location[0].kioskSettings) 
-          : location[0].kioskSettings;
-        currentSettings = parsed;
-      } catch (e) {
-        console.error("[Database] Failed to parse settings:", e);
-      }
-    }
-    
-    const updatedSettings: KioskSettings = {
+
+
+    const currentSettings = readLocationSettings(location[0].kioskSettings) ?? getDefaultKioskSettings();
+
+    const updatedSettings: LocationSettings = {
       ...currentSettings,
       background: {
         ...currentSettings.background,
@@ -2051,20 +1733,11 @@ export async function updateKioskBackgroundImage(locationId: number, imageUrl: s
         dim: Math.min(Math.max(dim, 0), 70),
       }
     };
-    
-    console.log('[DEBUG] updateKioskBackgroundImage - Updated settings to save:', JSON.stringify(updatedSettings.background));
-    
+
+
     const now = new Date().toISOString();
     await db.update(schema.locations).set({ kioskSettings: JSON.stringify(updatedSettings), updatedAt: now }).where(eq(schema.locations.id, locationId));
-    
-    console.log('[DEBUG] updateKioskBackgroundImage - DB update complete, updatedAt:', now);
-    
-    // Verify the write
-    const verifyLocation = await db.select().from(schema.locations).where(eq(schema.locations.id, locationId)).limit(1);
-    if (verifyLocation.length > 0) {
-      console.log('[DEBUG] updateKioskBackgroundImage - VERIFICATION: DB now contains:', verifyLocation[0].kioskSettings);
-    }
-    
+
     return true;
   } catch (error) {
     console.error("[Database] Failed to update background image:", error);
@@ -2079,20 +1752,10 @@ export async function resetKioskBackground(locationId: number, presetKey: string
     // Get raw settings from database without merging defaults
     const location = await db.select().from(schema.locations).where(eq(schema.locations.id, locationId)).limit(1);
     if (location.length === 0) return false;
-    
-    let currentSettings: KioskSettings = getDefaultKioskSettings();
-    if (location[0].kioskSettings) {
-      try {
-        const parsed = typeof location[0].kioskSettings === 'string' 
-          ? JSON.parse(location[0].kioskSettings) 
-          : location[0].kioskSettings;
-        currentSettings = parsed;
-      } catch (e) {
-        console.error("[Database] Failed to parse settings:", e);
-      }
-    }
-    
-    const updatedSettings: KioskSettings = {
+
+    const currentSettings = readLocationSettings(location[0].kioskSettings) ?? getDefaultKioskSettings();
+
+    const updatedSettings: LocationSettings = {
       ...currentSettings,
       background: {
         type: 'preset',
@@ -2116,20 +1779,10 @@ export async function updateKioskBackgroundEffects(locationId: number, blur: num
   try {
     const location = await db.select().from(schema.locations).where(eq(schema.locations.id, locationId)).limit(1);
     if (location.length === 0) return false;
-    
-    let currentSettings: KioskSettings = getDefaultKioskSettings();
-    if (location[0].kioskSettings) {
-      try {
-        const parsed = typeof location[0].kioskSettings === 'string' 
-          ? JSON.parse(location[0].kioskSettings) 
-          : location[0].kioskSettings;
-        currentSettings = parsed;
-      } catch (e) {
-        console.error("[Database] Failed to parse settings:", e);
-      }
-    }
-    
-    const updatedSettings: KioskSettings = {
+
+    const currentSettings = readLocationSettings(location[0].kioskSettings) ?? getDefaultKioskSettings();
+
+    const updatedSettings: LocationSettings = {
       ...currentSettings,
       background: {
         ...currentSettings.background,
@@ -2150,7 +1803,7 @@ export async function updateLocationKioskTheme(locationId: number, mode: string,
   if (!db) return false;
   try {
     const currentSettings = await getKioskSettingsByLocationId(locationId);
-    const updatedSettings: KioskSettings = {
+    const updatedSettings: LocationSettings = {
       ...currentSettings,
       theme: { mode, primaryColor, accentColor }
     };
@@ -2161,7 +1814,6 @@ export async function updateLocationKioskTheme(locationId: number, mode: string,
     return false;
   }
 }
-
 
 // ===== Kiosk Background Management =====
 
@@ -2222,7 +1874,8 @@ export async function updateLocationBackground(
   if (!db) return false;
   try {
     const currentSettings = await getKioskSettingsByLocationId(locationId);
-    const updatedSettings: KioskSettings = {
+    const previousBackground: LocationBackground = currentSettings.background;
+    const updatedSettings: LocationSettings = {
       ...currentSettings,
       background: {
         type: backgroundSettings.source,
@@ -2230,12 +1883,12 @@ export async function updateLocationBackground(
         imageUrl: backgroundSettings.customUrl || undefined,
         blur: backgroundSettings.blur ?? 0,
         dim: backgroundSettings.dim ?? 0,
-        vignette: currentSettings.background?.vignette ?? false,
+        vignette: previousBackground.vignette ?? false,
       },
     };
     await db
       .update(schema.locations)
-      .set({ 
+      .set({
         kioskSettings: JSON.stringify(updatedSettings),
         updatedAt:new Date().toISOString(),
        })
@@ -2252,14 +1905,14 @@ export async function updateLocationBackground(
  */
 function resolvePresetUrl(presetKey: string | null | undefined): string | undefined {
   if (!presetKey) return undefined;
-  
+
   const presets: Record<string, string> = {
     'dojo-warm-lights': 'https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=1920&q=80',
     'clean-modern-gym': 'https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=1920&q=80',
     'kids-class-bright': 'https://images.unsplash.com/photo-1517836357463-d25ddfcbf042?w=1920&q=80',
     'debug-neon': 'https://images.unsplash.com/photo-1459749411175-04bf5292ceea?w=1920&q=80', // Bright neon-like image for testing
   };
-  
+
   return presets[presetKey] || presets['dojo-warm-lights'];
 }
 
@@ -2270,7 +1923,7 @@ function resolvePresetUrl(presetKey: string | null | undefined): string | undefi
 export async function getLocationBackgroundWithFallback(
   locationId: number,
   organizationId?: number | null
-) {
+): Promise<LocationBackground> {
   const db = await getDb();
   if (!db) {
     console.error('[DEBUG] getLocationBackgroundWithFallback - DB not available');
@@ -2278,65 +1931,21 @@ export async function getLocationBackgroundWithFallback(
   }
 
   try {
-    console.log('[DEBUG] getLocationBackgroundWithFallback - START', { locationId, organizationId });
-    
-    // Get location's background settings (without defaults merged in)
-    const location = await db.select().from(schema.locations).where(eq(schema.locations.id, locationId)).limit(1);
-    
-    if (location.length === 0) {
-      console.log('[DEBUG] getLocationBackgroundWithFallback - Location not found:', locationId);
-    } else {
-      console.log('[DEBUG] getLocationBackgroundWithFallback - Location found, kioskSettings exists:', !!location[0].kioskSettings);
-    }
-    
-    if (location.length > 0 && location[0].kioskSettings) {
-      try {
-        // Drizzle ORM returns json() fields as objects, not strings
-        let settings = location[0].kioskSettings;
-        if (typeof settings === 'string') {
-          settings = JSON.parse(settings);
-        }
-        // Handle case where settings might be a stringified JSON (double-encoded)
-        if (typeof settings === 'string') {
-          settings = JSON.parse(settings);
-        }
-        
-        console.log('[DEBUG] getLocationBackgroundWithFallback - Parsed settings keys:', Object.keys(settings));
-        console.log('[DEBUG] getLocationBackgroundWithFallback - Full background object:', JSON.stringify(settings.background));
-        
-        // Priority: custom imageUrl first, then presetKey (resolved to URL), then default
-        if (settings.background?.imageUrl) {
-          console.log('[TRUTH_TRACE] getLocationBackgroundWithFallback - RETURNING custom imageUrl:', settings.background.imageUrl);
-          console.log('[TRUTH_TRACE] getLocationBackgroundWithFallback - Full background:', JSON.stringify(settings.background));
-          return settings.background;
-        }
-        if (settings.background?.presetKey) {
-          const resolvedUrl = resolvePresetUrl(settings.background.presetKey);
-          console.log('[TRUTH_TRACE] getLocationBackgroundWithFallback - RETURNING presetKey:', settings.background.presetKey, 'resolved to:', resolvedUrl);
-          return {
-            ...settings.background,
-            imageUrl: resolvedUrl,
-          };
-        }
-        
-        console.log('[DEBUG] getLocationBackgroundWithFallback - No imageUrl or presetKey found, falling back');
-      } catch (e) {
-        console.error("[Database] Failed to parse location background:", e);
-      }
-    }
+    const [location] = await db.select({settings:schema.locations.kioskSettings})
+      .from(schema.locations).where(eq(schema.locations.id, locationId)).limit(1);
+    const background = readLocationSettings(location?.settings)?.background;
+    if (background?.imageUrl) return background;
+    if (background?.customUrl) return { ...background, imageUrl: background.customUrl };
+    if (background?.presetKey) return {
+      ...background, imageUrl: resolvePresetUrl(background.presetKey),
+    };
 
-    // Fallback to org default if available
     if (organizationId) {
-      console.log('[DEBUG] getLocationBackgroundWithFallback - Checking org settings for organizationId:', organizationId);
-      const orgSettings = await getOrganizationKioskSettings(organizationId);
-      if (orgSettings?.background?.imageUrl || orgSettings?.background?.presetKey) {
-        console.log('[DEBUG] getLocationBackgroundWithFallback - RETURNING org background');
-        return orgSettings.background;
-      }
+      const org = await getOrganizationKioskSettings(organizationId);
+      if (org?.background?.imageUrl || org?.background?.presetKey) return org.background;
     }
 
     // Fallback to global default
-    console.log('[DEBUG] getLocationBackgroundWithFallback - RETURNING global default');
     return getDefaultKioskSettings().background;
   } catch (error) {
     console.error("[Database] Failed to get background with fallback:", error);
@@ -2348,7 +1957,7 @@ export async function getLocationBackgroundWithFallback(
  * Get organization-level kiosk settings (if stored separately)
  * For now, returns null - can be extended if org-level settings are added
  */
-async function getOrganizationKioskSettings(organizationId: number) {
+async function getOrganizationKioskSettings(organizationId: number): Promise<LocationSettings | null> {
   // TODO: Implement if organization-level kiosk settings table is added
   return null;
 }
@@ -2361,7 +1970,7 @@ export async function removeCustomBackground(locationId: number): Promise<boolea
   if (!db) return false;
   try {
     const currentSettings = await getKioskSettingsByLocationId(locationId);
-    const updatedSettings: KioskSettings = {
+    const updatedSettings: LocationSettings = {
       ...currentSettings,
       background: {
         type: "preset",
@@ -2373,7 +1982,7 @@ export async function removeCustomBackground(locationId: number): Promise<boolea
     };
     await db
       .update(schema.locations)
-      .set({ 
+      .set({
         kioskSettings: JSON.stringify(updatedSettings),
         updatedAt:new Date().toISOString(),
        })
@@ -2384,7 +1993,6 @@ export async function removeCustomBackground(locationId: number): Promise<boolea
     return false;
   }
 }
-
 
 /**
  * Kai Student Lookup Functions

@@ -289,7 +289,6 @@ ${getSalesKnowledgeSection()}`;
       { role: 'user' as const, content: userMessage },
     ];
 
-    console.log('[Kai] Calling Manus LLM with message:', userMessage);
 
     // Call the Manus built-in LLM
     const response = await invokeLLM({
@@ -298,7 +297,6 @@ ${getSalesKnowledgeSection()}`;
       tool_choice: 'auto',
     });
 
-    console.log('[Kai] LLM response:', JSON.stringify(response, null, 2));
 
     const assistantMessage = response.choices?.[0]?.message;
 
@@ -315,22 +313,17 @@ ${getSalesKnowledgeSection()}`;
       }));
 
       return {
-        response: assistantMessage.content || '',
+        response: typeof assistantMessage.content === "string" && assistantMessage.content || '',
         functionCalls,
       };
     }
 
     // Return conversational response (no function calls)
     return {
-      response: assistantMessage.content || 'I apologize, but I couldn\'t process that request.',
+      response: typeof assistantMessage.content === "string" && assistantMessage.content || 'I apologize, but I couldn\'t process that request.',
       ui_blocks: [],
     };
   } catch (error) {
-    console.error('[Kai] LLM Error:', error);
-    // Return a friendly fallback response instead of throwing
-    return {
-      response: `I'm here to help! You asked: "${userMessage}". Let me check the data for you.`,
-      ui_blocks: [],
-    };
+    throw new Error('Assistant provider unavailable.');
   }
 }

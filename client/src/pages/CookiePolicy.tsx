@@ -1,15 +1,9 @@
-import { Link } from "wouter";
-import { ArrowLeft } from "lucide-react";
+import { Link } from "react-router-dom";
+import { PolicyFrame } from "./PublicFrame";
 
 export default function CookiePolicy() {
   return (
-    <div className="min-h-full bg-background">
-      <div className="container max-w-4xl py-12">
-        <Link href="/" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-8">
-          <ArrowLeft className="h-4 w-4" />
-          Back to Home
-        </Link>
-
+    <PolicyFrame title="Cookie Policy">
         <h1 className="text-4xl font-bold mb-4">Cookie Policy</h1>
         <p className="text-sm text-muted-foreground mb-8">Last Updated: December 28, 2025</p>
 
@@ -162,7 +156,7 @@ export default function CookiePolicy() {
           <section>
             <h2 className="text-2xl font-semibold mb-4">More Information</h2>
             <p className="text-muted-foreground leading-relaxed mb-4">
-              For more information about how we collect, use, and protect your personal information, please review our <Link href="/privacy" className="text-primary hover:underline">Privacy Policy</Link>.
+              For more information about how we collect, use, and protect your personal information, please review our <Link to="/privacy" className="text-primary hover:underline">Privacy Policy</Link>.
             </p>
             <p className="text-muted-foreground leading-relaxed">
               If you have questions about our use of cookies or this Cookie Policy, please contact us:
@@ -173,7 +167,6 @@ export default function CookiePolicy() {
             </div>
           </section>
         </div>
-      </div>
-    </div>
+    </PolicyFrame>
   );
 }

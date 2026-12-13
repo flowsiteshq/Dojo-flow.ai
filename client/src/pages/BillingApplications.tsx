@@ -1,156 +1,105 @@
-import { useNavigate } from "react-router-dom";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { FileText, Plus, ExternalLink } from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
+import { CreditCard, FileCheck2, ArrowUpRight } from "lucide-react";
+import { Ledger, Problem, Waiting } from "@/components/Commerce";
+import { useModal } from "@/contexts/ModalContext";
 import { trpc } from "@/lib/trpc";
-import { format } from "date-fns";
 
 export default function BillingApplications() {
-  const navigate = useNavigate();
-  const { data: applications, isLoading } = trpc.billing.getApplications.useQuery();
-
-  const getStatusBadge = (status: string) => {
-    const variants: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
-      draft: "outline",
-      submitted: "secondary",
-      under_review: "default",
-      approved: "default",
-      rejected: "destructive",
-      requires_info: "secondary",
-    };
-
-    const labels: Record<string, string> = {
-      draft: "Draft",
-      submitted: "Submitted",
-      under_review: "Under Review",
-      approved: "Approved",
-      rejected: "Rejected",
-      requires_info: "Requires Info",
-    };
-
-    return (
-      <Badge variant={variants[status] || "default"}>
-        {labels[status] || status}
-      </Badge>
-    );
-  };
-
-  const getProviderName = (provider: string) => {
-    return provider === "pcbancard" ? "PC Bancard" : "Stripe";
-  };
-
+  const { openSettings } = useModal();
+  const { pathname } = useLocation();
+  const processor = trpc.paymentProvider.getStatus.useQuery(undefined, {
+    retry: false,
+  });
+  const application = trpc.pcBankCard.getStatus.useQuery(undefined, {
+    retry: false,
+  });
+  const app = application.data;
   return (
-    <div className="container mx-auto py-8 px-4">
-      <div className="flex items-center justify-between mb-8">
-        <div>
-          <h1 className="text-3xl font-bold mb-2">Payment Applications</h1>
-          <p className="text-muted-foreground">
-            View and manage your payment processor applications
+    <Ledger
+      title="Payment processing"
+      note="Connect a merchant account for school payments. Your DojoFlow subscription is separate."
+    >
+      {pathname.includes("stripe") && (
+        <section className="dc-panel">
+          <h2>Stripe billing</h2>
+          <p>
+            Manage your DojoFlow payment method and invoices through the hosted
+            subscription portal.
           </p>
-        </div>
-        <Button onClick={() => navigate("/billing")}>
-          <Plus className="mr-2 h-4 w-4" />
-          New Application
-        </Button>
-      </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Application History</CardTitle>
-          <CardDescription>
-            Track the status of your payment processor applications
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {isLoading ? (
-            <div className="text-center py-8 text-muted-foreground">
-              Loading applications...
-            </div>
-          ) : applications && applications.length > 0 ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Provider</TableHead>
-                  <TableHead>Business Name</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Submitted</TableHead>
-                  <TableHead>Monthly Volume</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {applications.map((app) => (
-                  <TableRow key={app.id}>
-                    <TableCell className="font-medium">
-                      {getProviderName(app.provider)}
-                    </TableCell>
-                    <TableCell>{app.businessName || "—"}</TableCell>
-                    <TableCell>{getStatusBadge(app.status)}</TableCell>
-                    <TableCell>
-                      {app.submittedAt
-                        ? format(new Date(app.submittedAt), "MMM d, yyyy")
-                        : "Not submitted"}
-                    </TableCell>
-                    <TableCell>
-                      {app.estimatedMonthlyVolume
-                        ? `$${app.estimatedMonthlyVolume.toLocaleString()}`
-                        : "—"}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => navigate(`/billing/application/${app.id}`)}
-                      >
-                        <ExternalLink className="h-4 w-4" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          ) : (
-            <div className="text-center py-12">
-              <FileText className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-              <h3 className="text-lg font-semibold mb-2">No Applications Yet</h3>
-              <p className="text-muted-foreground mb-4">
-                Get started by applying for a payment processor
-              </p>
-              <Button onClick={() => navigate("/billing")}>
-                <Plus className="mr-2 h-4 w-4" />
-                Create Application
-              </Button>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Processing Time Notice */}
-      {applications && applications.some(app => app.provider === "pcbancard" && app.status === "submitted") && (
-        <Card className="mt-6 border-blue-200 bg-blue-50">
-          <CardContent className="pt-6">
-            <div className="flex items-start gap-3">
-              <FileText className="h-5 w-5 text-blue-600 mt-0.5" />
-              <div>
-                <h3 className="font-semibold text-blue-900 mb-1">PC Bancard Processing</h3>
-                <p className="text-sm text-blue-800">
-                  Your PC Bancard application is being reviewed. Processing typically takes 2-3 business days.
-                  You'll receive an email notification once your application status changes.
-                </p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+          <Link className="dc-link" to="/subscription">
+            View subscription →
+          </Link>
+        </section>
       )}
-    </div>
+      <div className="dc-grid">
+        <section className="dc-panel">
+          <CreditCard size={24} />
+          <h2>FluidPay</h2>
+          {processor.isError ? (
+            <Problem
+              text="Connection status unavailable."
+              onRetry={() => processor.refetch()}
+            />
+          ) : processor.isLoading ? (
+            <Waiting />
+          ) : (
+            <>
+              <p>
+                {processor.data?.connected
+                  ? "Connected · " + processor.data.environment
+                  : "Link your existing merchant account or review connection settings."}
+              </p>
+              {processor.data?.lastVerifiedAt && (
+                <p>
+                  Last checked{" "}
+                  {new Date(processor.data.lastVerifiedAt).toLocaleString()}
+                </p>
+              )}
+              <button
+                className="dc-btn primary"
+                onClick={() => openSettings("payments")}
+              >
+                Payment settings <ArrowUpRight size={16} />
+              </button>
+            </>
+          )}
+        </section>
+        <section className="dc-panel">
+          <FileCheck2 size={24} />
+          <h2>PC Bank Card</h2>
+          {application.isError ? (
+            <Problem
+              text="Application status unavailable."
+              onRetry={() => application.refetch()}
+            />
+          ) : !app ? (
+            <Waiting />
+          ) : (
+            <>
+              <div>
+                <span className="dc-pill">
+                  {app.started
+                    ? app.status.toLowerCase().replaceAll("_", " ")
+                    : "Not started"}
+                </span>
+              </div>
+              {app.available ? (
+                <button
+                  className="dc-btn"
+                  onClick={() => openSettings("pc-bank-card")}
+                >
+                  {app.started ? "View application" : "Start application"}
+                </button>
+              ) : (
+                <p>
+                  Online applications are not configured. Contact your payment
+                  processor for its secure application link.
+                </p>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+    </Ledger>
   );
 }

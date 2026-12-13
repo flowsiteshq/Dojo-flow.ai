@@ -29,10 +29,9 @@ export function getSessionCookieOptions(
   return {
     httpOnly: true,
     path: "/",
-    // SameSite=None requires Secure=true (browser rule).
-    // On plain HTTP (local dev / proxy without forwarded-proto) fall back to
+    // Permit top-level sign-in redirects, not cross-site API submissions.
     // SameSite=Lax so the cookie is still sent on same-origin requests.
-    sameSite: secure ? "none" : "lax",
+    sameSite: "lax",
     secure,
   };
 }

@@ -1,15 +1,8 @@
-import { Link } from "wouter";
-import { ArrowLeft } from "lucide-react";
+import { PolicyFrame } from "./PublicFrame";
 
 export default function DMCAPolicy() {
   return (
-    <div className="min-h-full bg-background">
-      <div className="container max-w-4xl py-12">
-        <Link href="/" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground mb-8">
-          <ArrowLeft className="h-4 w-4" />
-          Back to Home
-        </Link>
-
+    <PolicyFrame title="DMCA Policy">
         <h1 className="text-4xl font-bold mb-4">DMCA Policy</h1>
         <p className="text-sm text-muted-foreground mb-8">Last Updated: December 28, 2025</p>
 
@@ -164,7 +157,6 @@ export default function DMCAPolicy() {
             </div>
           </section>
         </div>
-      </div>
-    </div>
+    </PolicyFrame>
   );
 }

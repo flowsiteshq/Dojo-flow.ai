@@ -1,5 +1,6 @@
+import {Link as RouterLink} from "react-router-dom";
 import { useMemo, useState } from "react";
-import { ArrowDownUp, ArrowRight, Award, BarChart3, CalendarCheck, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clock3, ContactRound, FileText, LayoutGrid, List, Mail, MapPin, MessageSquare, Phone, Search, ShieldCheck, Trash2, UserPlus, UserRoundCheck, Users, X, RotateCcw } from "lucide-react";
+import { ArrowDownUp, ArrowRight, Award, BarChart3, CalendarCheck, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clock3, ContactRound, FileText, LayoutGrid, List, Mail, MapPin, MessageSquare, Phone, Search, ShieldCheck, Archive, UserPlus, UserRoundCheck, Users, X, RotateCcw } from "lucide-react";
 import { activityShare,beltTone,birthAge,fullName,initials,studentDate,type RosterStudent } from "./studentRosterModel";
 import StudentRosterMap from "./StudentRosterMap";
 import "./StudentRosterWorkspace.css";
@@ -18,7 +19,7 @@ function RowActions({student,onProfile,onNotes,onDelete}:{student:RosterStudent;
   <button className="df-student-icon-button" type="button" onClick={()=>onNotes(student.id)} aria-label={`Notes for ${fullName(student)}`} title="Notes"><FileText size={17}/></button>
   {student.phone&&<a className="df-student-icon-button" href={`tel:${student.phone.replace(/[^+\d]/g,"")}`} aria-label={`Call ${fullName(student)}`} title="Call"><Phone size={16}/></a>}
   {student.email&&<a className="df-student-icon-button" href={`mailto:${student.email}`} aria-label={`Email ${fullName(student)}`} title="Compose email"><Mail size={17}/></a>}
-  <button className="df-student-icon-button df-student-delete" type="button" onClick={()=>onDelete(student)} title="Delete student" aria-label={`Delete ${fullName(student)}`}><Trash2 size={16}/></button>
+  {student.status!=="Inactive"&&<button className="df-student-icon-button df-student-delete" type="button" onClick={()=>onDelete(student)} title="Archive student" aria-label={`Archive ${fullName(student)}`}><Archive size={16}/></button>}
   <button className="df-student-profile-btn" type="button" onClick={()=>onProfile(student)} aria-label={`Open profile for ${fullName(student)}`}><span>Profile</span><ChevronRight size={16}/></button>
  </div>
 }
@@ -37,7 +38,7 @@ export default function StudentRosterWorkspace(p:Props){
  const pageControl=<div className="df-student-pagination"><span>{total? `${(page-1)*pageSize+1}–${Math.min(page*pageSize,total)} of ${total} students`:"0 students"}</span><div><button type="button" className="df-student-secondary" aria-label="Previous page" disabled={page<=1} onClick={()=>p.onPage(page-1)}><ChevronLeft size={15}/> Previous</button><span>{page} / {maxPage}</span><button type="button" className="df-student-secondary" aria-label="Next page" disabled={page>=maxPage} onClick={()=>p.onPage(page+1)}>Next <ChevronRight size={15}/></button></div></div>;
  return <section className="df-student-workspace" data-student-theme={p.theme} aria-label="Student management">
   <div className="df-student-shell">
-   <header className="df-student-hero"><div><h1>Students</h1><p>Your dojo's community. Manage memberships, rank progression, and attendance in one place.</p><button type="button" className="df-student-primary" data-tutorial-id="add-student-btn" onClick={p.onAdd}><UserPlus size={20}/> Add student</button></div><div className="df-student-hero-flag"><ShieldCheck size={17}/> Student management</div></header>
+   <header className="df-student-hero"><div><h1>Students</h1><p>Find a student, check attendance or follow up with a family.</p><button type="button" className="df-student-primary" data-tutorial-id="add-student-btn" onClick={p.onAdd}><UserPlus size={20}/> Add student</button></div><RouterLink className="df-student-hero-flag" to="/classes">Class rosters →</RouterLink></header>
    <div className="df-student-metrics">{stats.map(s=><button className="df-student-metric" type="button" key={s.label} data-kind={s.kind} onClick={()=>applySegment(s.filter)} disabled={p.analyticsError||p.analyticsLoading}><div><span>{s.label}</span><strong>{p.analyticsLoading||p.analyticsError?"—":count(s.value)}</strong><small>{s.sub}</small></div><span className="df-student-metric-icon"><s.icon size={22}/></span></button>)}</div>
    {p.analyticsError&&<div className="df-student-notice" role="alert"><CircleAlert size={18}/> Unable to load roster statistics. <button onClick={p.onRetryAnalytics}>Retry</button></div>}
    <section className="df-student-panel">

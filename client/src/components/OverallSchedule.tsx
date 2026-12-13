@@ -37,39 +37,39 @@ const WEEKEND_END = 21;   // 9:00 PM (extended to match weekday hours)
 interface ClassItem {
   id: number;
   name: string;
-  type?: string;
-  level?: string;
-  instructor?: string;
-  instructorId?: number;
-  instructorAvatar?: string;
-  dayOfWeek?: string; // Database field
-  day_of_week?: string; // Legacy support
-  schedule?: string;
-  startTime?: string; // Database field
-  start_time?: string; // Legacy support
-  endTime?: string; // Database field
-  end_time?: string; // Legacy support
-  time?: string; // Formatted time like "4:30 PM - 5:00 PM"
-  room?: string;
-  capacity?: number;
-  enrolled?: number;
-  program?: string;
-  createdAt?: string;
+  type?: string | null;
+  level?: string | null;
+  instructor?: string | null;
+  instructorId?: number | null;
+  instructorAvatar?: string | null;
+  dayOfWeek?: string | null; // Database field
+  day_of_week?: string | null; // Legacy support
+  schedule?: string | null;
+  startTime?: string | null; // Database field
+  start_time?: string | null; // Legacy support
+  endTime?: string | null; // Database field
+  end_time?: string | null; // Legacy support
+  time?: string | null; // Formatted time like "4:30 PM - 5:00 PM"
+  room?: string | null;
+  capacity?: number | null;
+  enrolled?: number | null;
+  program?: string | null;
+  createdAt?: string | null;
 }
 
 interface DojoSettings {
-  businessName?: string;
-  schoolName?: string;
-  logoSquare?: string;
-  logoHorizontal?: string;
-  addressLine1?: string;
-  addressLine2?: string;
-  city?: string;
-  state?: string;
-  zipCode?: string;
-  contactPhone?: string;
-  contactEmail?: string;
-  website?: string;
+  businessName?: string | null;
+  schoolName?: string | null;
+  logoSquare?: string | null;
+  logoHorizontal?: string | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  state?: string | null;
+  zipCode?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
+  website?: string | null;
 }
 
 interface OverallScheduleProps {
@@ -196,7 +196,7 @@ export default function OverallSchedule({
   };
 
   // Get color for a program
-  const getColor = (program: string | undefined) => {
+  const getColor = (program: string | null | undefined) => {
     const key = program || 'default';
     return PROGRAM_COLORS[key] || PROGRAM_COLORS['default'];
   };

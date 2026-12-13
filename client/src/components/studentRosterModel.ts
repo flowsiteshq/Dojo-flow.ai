@@ -21,7 +21,7 @@ export function initials(s:RosterStudent){return (s.firstName?.[0]||"")+(s.lastN
 export function fullName(s:RosterStudent){return [s.firstName,s.lastName].filter(Boolean).join(" ")||"Unnamed student";}
 export function studentDate(value:string|Date|null|undefined){
  if(!value)return "Not recorded";
- const d=value instanceof Date?value:new Date(value.replace(" ","T"));
+ const d=value instanceof Date?value:new Date(/^\d{4}-\d{2}-\d{2}$/.test(value)?value+"T12:00:00":value.replace(" ","T"));
  return Number.isNaN(d.getTime())?"Not recorded":d.toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"});
 }
 export function activityShare(active:number,total:number){return total>0?Math.round(active/total*100):null;}

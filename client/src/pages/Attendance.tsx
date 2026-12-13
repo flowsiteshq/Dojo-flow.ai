@@ -1,135 +1,120 @@
-import React from 'react'
-import BottomNavLayout from '../components/BottomNavLayout'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { ClipboardCheck, Search, Calendar, Users, CheckCircle, XCircle } from 'lucide-react'
+import { useState } from "react";
+import { ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { Link } from "react-router-dom";
+import { trpc } from "@/lib/trpc";
+import { QueryState, WorkspaceSearch } from "./SchoolWorkspace";
 
-export default function Attendance({ onLogout, theme, toggleTheme }) {
-  const attendanceRecords = [
-    { id: 1, student: 'Sarah Johnson', class: 'Kids Karate (Beginner)', date: '2024-10-15', time: '4:00 PM', status: 'Present' },
-    { id: 2, student: 'Mike Chen', class: 'Adult Jiu-Jitsu', date: '2024-10-15', time: '6:00 PM', status: 'Present' },
-    { id: 3, student: 'Emma Davis', class: 'Kids Karate (Beginner)', date: '2024-10-15', time: '4:00 PM', status: 'Absent' },
-    { id: 4, student: 'Alex Martinez', class: 'Advanced Taekwondo', date: '2024-10-15', time: '7:30 PM', status: 'Present' },
-    { id: 5, student: 'Lisa Wang', class: 'Teen Kickboxing', date: '2024-10-15', time: '5:30 PM', status: 'Present' },
-  ]
-
+export default function Attendance() {
+  const [page, setPage] = useState(1),
+    [q, setQ] = useState(""),
+    [sort, setSort] = useState<"name" | "enrollment">("name");
+  const limit = 8;
+  const query = trpc.students.getListWithFilters.useQuery({
+    page,
+    limit,
+    status: "At Risk",
+    search: q.trim() || undefined,
+    sortBy: sort,
+    sortOrder: "asc",
+  });
+  const total = query.data?.total ?? 0,
+    pages = Math.ceil(total / limit);
+  const search = (v: string) => {
+    setQ(v);
+    setPage(1);
+  };
   return (
-    <ManagementLayout>
-      <div className="space-y-6 animate-in fade-in duration-500">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-3xl font-bold text-foreground mb-2">Attendance</h1>
-            <p className="text-muted-foreground">Track student attendance and participation</p>
-          </div>
-          <Button className="bg-primary hover:bg-primary/90">
-            <ClipboardCheck className="h-4 w-4 mr-2" />
-            Mark Attendance
-          </Button>
+    <article className="school-panel">
+      <div className="school-row">
+        <div>
+          <h2>Attendance follow-up</h2>
+          <p className="school-muted">
+            Active students without a recorded visit for at least 14 days, as of
+            today.
+          </p>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <Card className="border-border/50">
-            <CardContent className="p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Today's Classes</p>
-                  <p className="text-2xl font-bold text-foreground">8</p>
-                </div>
-                <div className="p-3 bg-blue-500/10 rounded-lg">
-                  <Calendar className="h-6 w-6 text-blue-500" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="border-border/50">
-            <CardContent className="p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Total Present</p>
-                  <p className="text-2xl font-bold text-foreground">42</p>
-                </div>
-                <div className="p-3 bg-green-500/10 rounded-lg">
-                  <CheckCircle className="h-6 w-6 text-green-500" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="border-border/50">
-            <CardContent className="p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Total Absent</p>
-                  <p className="text-2xl font-bold text-foreground">5</p>
-                </div>
-                <div className="p-3 bg-red-500/10 rounded-lg">
-                  <XCircle className="h-6 w-6 text-red-500" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          <Card className="border-border/50">
-            <CardContent className="p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Attendance Rate</p>
-                  <p className="text-2xl font-bold text-foreground">89%</p>
-                </div>
-                <div className="p-3 bg-primary/10 rounded-lg">
-                  <Users className="h-6 w-6 text-primary" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        <Card className="border-border/50">
-          <CardHeader>
-            <CardTitle>Recent Attendance Records</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b border-border">
-                    <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Student</th>
-                    <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Class</th>
-                    <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Date</th>
-                    <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Time</th>
-                    <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {attendanceRecords.map((record) => (
-                    <tr key={record.id} className="border-b border-border hover:bg-accent/50 transition-colors">
-                      <td className="py-4 px-4">
-                        <p className="font-medium text-foreground">{record.student}</p>
-                      </td>
-                      <td className="py-4 px-4">
-                        <p className="text-sm text-muted-foreground">{record.class}</p>
-                      </td>
-                      <td className="py-4 px-4">
-                        <p className="text-sm text-muted-foreground">{record.date}</p>
-                      </td>
-                      <td className="py-4 px-4">
-                        <p className="text-sm text-muted-foreground">{record.time}</p>
-                      </td>
-                      <td className="py-4 px-4">
-                        <span className={`inline-flex px-2.5 py-1 rounded-full text-xs font-medium ${
-                          record.status === 'Present' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
-                        }`}>
-                          {record.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
+        <Link to="/students?filter=needs-attention" className="school-btn">
+          Open roster <ArrowUpRight size={15} />
+        </Link>
       </div>
-    </ManagementLayout>
-  )
+      <div className="school-toolbar">
+        <WorkspaceSearch label="Find a student" value={q} onChange={search} />
+        <select
+          className="school-control"
+          value={sort}
+          onChange={e => {
+            setSort(e.target.value === "name" ? "name" : "enrollment");
+            setPage(1);
+          }}
+          aria-label="Sort students"
+        >
+          <option value="name">First name</option>
+          <option value="enrollment">Earliest enrollment</option>
+        </select>
+      </div>
+      <QueryState
+        loading={query.isLoading}
+        error={query.isError}
+        retry={() => void query.refetch()}
+        empty={!query.data?.students.length}
+        message={q ? "No matches" : "No students need follow-up"}
+        action={
+          q || page > 1 ? (
+            <button className="school-btn" onClick={() => search("")}>
+              Reset search
+            </button>
+          ) : null
+        }
+      >
+        <div className="school-list">
+          {query.data?.students.map(s => (
+            <div className="school-row" key={s.id}>
+              <div>
+                <h3>
+                  {s.firstName} {s.lastName}
+                </h3>
+                <div className="school-muted">
+                  {s.program || "No program assigned"}
+                </div>
+              </div>
+              <div className="school-line">
+                <span className="school-muted">
+                  {s.lastAttendedAt
+                    ? "Last visit: " + String(s.lastAttendedAt).slice(0, 10)
+                    : "No recorded visits"}
+                </span>
+                <Link className="school-btn" to={"/students/" + s.id}>
+                  Profile <ArrowUpRight size={15} />
+                </Link>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="school-foot">
+          <span className="school-muted">
+            {(page - 1) * limit + 1}–{Math.min(page * limit, total)} of {total}
+          </span>
+          <div className="school-line">
+            <button
+              className="school-icon"
+              aria-label="Previous page"
+              disabled={page <= 1}
+              onClick={() => setPage(page - 1)}
+            >
+              <ChevronLeft size={18} />
+            </button>
+            {page} / {pages}
+            <button
+              className="school-icon"
+              aria-label="Next page"
+              disabled={page >= pages}
+              onClick={() => setPage(page + 1)}
+            >
+              <ChevronRight size={18} />
+            </button>
+          </div>
+        </div>
+      </QueryState>
+    </article>
+  );
 }
-

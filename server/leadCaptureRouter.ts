@@ -4,9 +4,8 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { getDb } from './db';
-import { leads } from '../drizzle/schema';
-import { eq } from 'drizzle-orm';
+import { captureInterest, checkIntakeRate, resolveSchool } from './publicLeadRouter';
+import { introFields, schoolInput } from './growthRules';
 
 const router = Router();
 
@@ -159,10 +158,10 @@ function generateKaiResponse(stage: string, leadData: any, userMessage: string):
 
     case 'booking':
       const name = leadData.firstName ? `${leadData.firstName}` : 'there';
-      return `Want me to reserve your free intro class now, ${name}? It takes 30 seconds. 📅`;
+      return `Would you like the school to contact you about an intro class, ${name}? `;
 
     case 'complete':
-      return `Perfect ✅ You're all set. If anything changes, just message me here anytime.`;
+      return `The school received your inquiry. Your class time is not yet confirmed.`;
 
     default:
       return "How can I help you today?";
@@ -191,91 +190,26 @@ router.post('/lead-capture', async (req: Request, res: Response) => {
     const extractedData = await extractLeadInfo(userMessage, currentLeadData, conversationStage);
     const updatedLeadData = { ...currentLeadData, ...extractedData };
     
-    // Debug logging
-    if (conversationStage === 'contact') {
-      console.log(`[KAI DEBUG] Contact stage - Message: "${userMessage}" | Extracted: ${JSON.stringify(extractedData)} | Updated: ${JSON.stringify(updatedLeadData)}`);
-    }
-
-    // Determine next conversation stage
+    const scope = schoolInput.parse({ org: organizationId, location: locationId ?? undefined });
+    await resolveSchool(scope);
     const nextStage = determineNextStage(conversationStage, updatedLeadData);
-
-    // Generate Kai's response
-    const kaiResponse = generateKaiResponse(nextStage, updatedLeadData, userMessage);
-
-    // If lead is complete, save to database
-    let leadId = null;
-    let capturedLead = null;
-
-    if (nextStage === 'complete' && updatedLeadData.firstName && (updatedLeadData.phone || updatedLeadData.email)) {
-      try {
-        const db = await getDb();
-        const result = await db.insert(leads).values({
-          firstName: updatedLeadData.firstName,
-          lastName: updatedLeadData.lastName || '',
-          email: updatedLeadData.email || null,
-          phone: updatedLeadData.phone || null,
-          ageGroup: updatedLeadData.ageGroup,
-          interestedProgram: updatedLeadData.programInterest,
-          locationId: locationId || null,
-          organizationId,
-          source: 'website_chat',
-          status: 'New Lead',
-          stage: 'new',
-          leadScore: 75, // High score for chat-qualified leads
-          message: `Lead captured via Kai chat at ${locationName || 'Unknown Location'}. Goal: ${updatedLeadData.goal || 'Not specified'}. Schedule: ${updatedLeadData.schedulePreference || 'Not specified'}.`,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        });
-
-        // Get the inserted ID from the result
-        if (Array.isArray(result) && result.length > 0) {
-          leadId = (result[0] as any).insertId || (result[0] as any).id;
-        }
-        capturedLead = updatedLeadData;
-
-        // Trigger webhooks for CRM integration
-        try {
-          const { triggerLeadCaptureWebhook } = await import('./services/webhookService');
-          const leadData = {
-            id: leadId,
-            firstName: updatedLeadData.firstName,
-            lastName: updatedLeadData.lastName || '',
-            email: updatedLeadData.email || null,
-            phone: updatedLeadData.phone || null,
-            interestedProgram: updatedLeadData.programInterest,
-            ageGroup: updatedLeadData.ageGroup,
-            locationId: locationId || null,
-            source: 'website_chat',
-            status: 'New Lead',
-            stage: 'new',
-            leadScore: 75,
-            message: `Lead captured via Kai chat at ${locationName || 'Unknown Location'}. Goal: ${updatedLeadData.goal || 'Not specified'}. Schedule: ${updatedLeadData.schedulePreference || 'Not specified'}.`,
-          };
-          // Fire webhook asynchronously (don't wait for it)
-          triggerLeadCaptureWebhook(leadData, organizationId).catch(error => {
-            console.error('[Webhook] Error triggering lead capture webhook:', error);
-          });
-        } catch (webhookError) {
-          console.error('[Webhook] Error importing webhook service:', webhookError);
-          // Don't fail the lead capture if webhook fails
-        }
-      } catch (dbError) {
-        console.error('Error saving lead to database:', dbError);
-        // Continue anyway, don't fail the request
+    if (nextStage === 'complete') {
+      if (!/^(yes|y|confirm|ok|okay|sure|please)\b/i.test(userMessage.trim())) {
+        return res.json({success:true, nextStage:'booking', kaiResponse:'Reply yes to send this inquiry, or close this chat to cancel.'});
       }
+      checkIntakeRate(req.ip || 'unknown');
+      const parsed = introFields.safeParse({
+        ...scope, source: 'Website', firstName: updatedLeadData.firstName,
+        lastName: updatedLeadData.lastName, email: updatedLeadData.email || undefined,
+        phone: updatedLeadData.phone || undefined, program: updatedLeadData.programInterest,
+        message: [updatedLeadData.goal,updatedLeadData.schedulePreference].filter(Boolean).join(' · ')
+      });
+      if (!parsed.success) return res.json({success:true, nextStage:'contact', kaiResponse:'Please provide your first and last name and an email address or phone number.'});
+      await captureInterest(parsed.data);
     }
-
-    res.json({
-      success: true,
-      extractedData,
-      nextStage,
-      kaiResponse,
-      leadId,
-      capturedLead,
-    });
-  } catch (error) {
-    console.error('Error in lead capture:', error);
-    res.status(500).json({ error: 'Failed to process message' });
+    res.json({success:true, extractedData, nextStage, kaiResponse: generateKaiResponse(nextStage,updatedLeadData,userMessage)});
+  } catch {
+    res.status(400).json({ error: 'We could not save your inquiry. Check the school link and your contact information, then try again.' });
   }
 });
 

@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { useLocation } from 'wouter';
+import { useNavigate } from 'react-router-dom';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useAuth } from '@/hooks/useAuth';
 import { useFocusMode } from '@/contexts/FocusModeContext';
@@ -109,7 +109,7 @@ interface Conversation {
   status: 'neutral' | 'attention' | 'urgent';
   category: 'kai' | 'growth' | 'billing' | 'operations' | 'general';
   date: 'today' | 'yesterday' | 'older';
-  archivedAt?: Date | null;
+  archivedAt?: string | null;
 }
 
 // Message type
@@ -118,6 +118,7 @@ interface Message {
   role: 'user' | 'assistant';
   content: string;
   timestamp: Date;
+  metadata?: string | null;
   clientMessageId?: string; // For deduplication of optimistic messages
   attachments?: Attachment[];
   audioUrl?: string; // TTS audio URL
@@ -158,7 +159,7 @@ interface Attachment {
 }
 
 export default function KaiCommand() {
-  const [, navigate] = useLocation();
+  const navigate = useNavigate();
   const { setOnSendMessage: setKaiBarSendHandler, setIsLoading: setKaiBarLoading } = useKaiBar();
   
   const [activeTab, setActiveTab] = useState('active');
@@ -343,16 +344,14 @@ export default function KaiCommand() {
     }
   }, []);
 
-  // Connect KaiBar send handler to handleSendMessage
+  // Register once, but always send using the current thread, profile and history.
+  const latestSend = useRef<typeof handleSendMessage | null>(null);
   useEffect(() => {
     setKaiBarSendHandler(async (input: string, kaiBarAttachments: any[]) => {
       try {
         setKaiBarLoading(true);
         // Pass input and attachments directly to handleSendMessage instead of relying on state
-        await handleSendMessage('click', input, kaiBarAttachments);
-        // Clear state after successful send
-        setMessageInput('');
-        setAttachments([]);
+        await latestSend.current?.('click', input, kaiBarAttachments);
       } catch (error) {
         console.error('[KaiBar] Send error:', error);
       } finally {
@@ -368,7 +367,7 @@ export default function KaiCommand() {
   
   // Fullscreen and Add Staff state
 
-  const [showAddStaffModal, setShowAddStaffModal] = useState(false);
+
   const idleTimerRef = useRef<NodeJS.Timeout | null>(null);
   
   // Unique ID generator for messages to prevent duplicate key warnings
@@ -377,7 +376,6 @@ export default function KaiCommand() {
 
   // In-flight lock to prevent duplicate sends
   const sendingRef = useRef(false);
-  const pendingMessageIdsRef = useRef(new Set<string>());
   const isScrollingRef = useRef(false);
   const IDLE_TIMEOUT = 2500; // 2.5 seconds
   const SCROLL_DEBOUNCE = 500; // 500ms after scroll stops
@@ -529,7 +527,7 @@ export default function KaiCommand() {
     
     // Match @mentions (e.g., @Coach Sarah, @Kai, @Mr. Chen)
     const mentionRegex = /@([A-Za-z][A-Za-z0-9.\s]*?)(?=\s|$|,|\.|!|\?)/g;
-    const parts: (string | JSX.Element)[] = [];
+    const parts: (string | React.JSX.Element)[] = [];
     let lastIndex = 0;
     let match;
     
@@ -543,7 +541,7 @@ export default function KaiCommand() {
       
       // Find matching staff member
       const staffMember = staffData?.staff?.find(
-        (s: any) => s.name.toLowerCase() === mentionName.toLowerCase() ||
+        (s: any) => s.name?.toLowerCase() === mentionName.toLowerCase() ||
                     s.fullName?.toLowerCase() === mentionName.toLowerCase()
       );
       
@@ -662,14 +660,10 @@ export default function KaiCommand() {
   // tRPC queries and mutations for Kai
   const kaiChatMutation = trpc.kai.chat.useMutation();
 
-  const conversationsQuery = trpc.kai.getConversations.useQuery(undefined, {
-    onSuccess: (data) => {
-    },
-    onError: (error) => {
-      console.error('[Convos] Failed to load conversations:', error);
-      toast.error('Failed to load conversations');
-    }
-  });
+  const conversationsQuery = trpc.kai.getConversations.useQuery();
+  useEffect(() => {
+    if (conversationsQuery.isError) toast.error('Failed to load conversations');
+  }, [conversationsQuery.isError]);
   const statsQuery = trpc.dashboard.stats.useQuery({});
   const cinemaOverview = trpc.dashboard.getKaiOverview.useQuery(undefined,{enabled:isCinematic,refetchInterval:60000});
   
@@ -748,6 +742,7 @@ export default function KaiCommand() {
 
   // Handle delete conversation with optimistic update
   const handleDeleteConversation = async (conversationId: string) => {
+    if (sendingRef.current && selectedConversationId === conversationId) return;
     // Store previous data for rollback
     const previousConversations = utils.kai.getConversations.getData();
     
@@ -785,7 +780,7 @@ export default function KaiCommand() {
     utils.kai.getConversations.setData(undefined, (old) => 
       old?.map(conv => 
         conv.id.toString() === conversationId 
-          ? { ...conv, archivedAt: new Date() }
+          ? { ...conv, archivedAt: new Date().toISOString() }
           : conv
       ) ?? []
     );
@@ -914,7 +909,7 @@ export default function KaiCommand() {
 
   // Handle summarize conversation
   const handleSummarize = async () => {
-    if (!selectedConversationId) {
+    if (!selectedConversationId || !/^\d+$/.test(selectedConversationId)) {
       toast.error('Please select a conversation to summarize');
       return;
     }
@@ -936,8 +931,7 @@ export default function KaiCommand() {
         id: `summary-${Date.now()}`,
         role: 'assistant',
         content: `## 📋 Conversation Summary\n\n${result.summary}`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        avatar: 'Kai'
+        timestamp: new Date()
       };
       setMessages(prev => [...prev, summaryMessage]);
       
@@ -956,13 +950,13 @@ export default function KaiCommand() {
 
   // Handle export conversation
   const handleExport = async (format: 'json' | 'markdown' | 'csv') => {
-    if (!selectedConversationId) {
+    if (!selectedConversationId || !/^\d+$/.test(selectedConversationId)) {
       toast.error('Please select a conversation to export');
       return;
     }
     
     try {
-      const result = await trpc.kai.exportConversations.query({
+      const result = await utils.kai.exportConversations.fetch({
         conversationId: parseInt(selectedConversationId),
         format,
       });
@@ -976,7 +970,7 @@ export default function KaiCommand() {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       
       toast.success(`Exported conversation as ${format.toUpperCase()}`);
     } catch (error: any) {
@@ -989,7 +983,7 @@ export default function KaiCommand() {
   // Handle export all conversations
   const handleExportAll = async (format: 'json' | 'markdown' | 'csv') => {
     try {
-      const result = await trpc.kai.exportConversations.query({
+      const result = await utils.kai.exportConversations.fetch({
         format,
       });
       
@@ -1002,7 +996,7 @@ export default function KaiCommand() {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       
       toast.success(`Exported ${result.count} conversation(s) as ${format.toUpperCase()}`);
     } catch (error: any) {
@@ -1014,7 +1008,7 @@ export default function KaiCommand() {
 
   // Handle extract conversation
   const handleExtract = async () => {
-    if (!selectedConversationId) {
+    if (!selectedConversationId || !/^\d+$/.test(selectedConversationId)) {
       toast.error('Please select a conversation to extract from');
       return;
     }
@@ -1030,8 +1024,7 @@ export default function KaiCommand() {
         id: `extract-${Date.now()}`,
         role: 'assistant',
         content: result.formattedContent,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        avatar: 'Kai'
+        timestamp: new Date()
       };
       setMessages(prev => [...prev, extractMessage]);
       
@@ -1050,7 +1043,7 @@ export default function KaiCommand() {
 
   // Handle delete all messages from conversation
   const handleDeleteAllMessages = async () => {
-    if (!selectedConversationId) {
+    if (!selectedConversationId || !/^\d+$/.test(selectedConversationId)) {
       toast.error('Please select a conversation');
       return;
     }
@@ -1060,7 +1053,7 @@ export default function KaiCommand() {
 
   // Confirm and execute delete all messages
   const confirmDeleteAllMessages = async () => {
-    if (!selectedConversationId) return;
+    if (!selectedConversationId || !/^\d+$/.test(selectedConversationId)) return;
     
     try {
       await deleteAllMessagesMutation.mutateAsync({
@@ -1084,15 +1077,11 @@ export default function KaiCommand() {
 
   // Handle starting a new chat
   const handleNewChat = async () => {
+    if (sendingRef.current) return;
     try {
       const result = await createConversationMutation.mutateAsync({});
       
-      // Wait a moment for the mutation to complete
-      await new Promise(resolve => setTimeout(resolve, 100));
-      
-      // Refresh conversations list and wait for it to complete
       await utils.kai.getConversations.invalidate();
-      const allConversations = await utils.kai.getConversations.getData();
       
       // Select the new conversation
       const conversationId = result.id.toString();
@@ -1111,11 +1100,7 @@ export default function KaiCommand() {
       console.error('[NewChat] Full error object:', error);
       toast.error(`Failed to create conversation: ${errorMessage}`);
       
-      // Fallback to local-only conversation
-      const newId = `new-${Date.now()}`;
-      setSelectedConversationId(newId);
-      setMessages([]);
-      setMessageInput('');
+      // Do not discard the current thread or draft when creation fails.
     }
   };
 
@@ -1124,14 +1109,7 @@ export default function KaiCommand() {
     void toggleFullscreen();
   };
 
-  // Handle add staff to conversation
-  const handleAddStaff = () => {
-    if (!selectedConversationId) {
-      toast.error('Please select a conversation first');
-      return;
-    }
-    setShowAddStaffModal(true);
-  };
+  const handleAddStaff = () => window.location.assign('/staff');
 
   // Convert backend conversations to frontend format
   const backendConversations = conversationsQuery.data || [];
@@ -1167,7 +1145,7 @@ export default function KaiCommand() {
       // Preserve onboarding messages if onboarding is active
       setMessages(prev => {
         const hasOnboardingMessages = prev.some(m => (m as any).isOnboarding);
-        if (hasOnboardingMessages) return prev;
+        if (hasOnboardingMessages || sendingRef.current) return prev;
         return [];
       });
     }
@@ -1178,11 +1156,19 @@ export default function KaiCommand() {
     if (messagesQuery.data && messagesQuery.data.length > 0) {
       const loadedMessages: Message[] = messagesQuery.data.map(m => {
         // Parse metadata to extract ui_blocks
-        let ui_blocks: any[] = [];
+        let ui_blocks: NonNullable<Message['ui_blocks']> = [];
+        let clientMessageId: string | undefined;
+        let attachments: Attachment[] | undefined;
         if (m.metadata) {
           try {
             const metadata = typeof m.metadata === 'string' ? JSON.parse(m.metadata) : m.metadata;
-            ui_blocks = metadata.ui_blocks || [];
+            if (Array.isArray(metadata?.ui_blocks)) ui_blocks = metadata.ui_blocks;
+            if (typeof metadata?.clientMessageId === 'string') clientMessageId = metadata.clientMessageId;
+            if (Array.isArray(metadata?.attachments)) {
+              attachments = metadata.attachments.filter((a: unknown) => a && typeof a === 'object' &&
+                'url' in a && typeof a.url === 'string' && /^(https:\/\/|\/[^/])/.test(a.url) &&
+                'fileType' in a && typeof a.fileType === 'string' && 'fileName' in a && typeof a.fileName === 'string');
+            }
           } catch (e) {
             console.error('[KaiCommand] Failed to parse metadata for message', m.id, e);
           }
@@ -1193,7 +1179,7 @@ export default function KaiCommand() {
           role: m.role as 'user' | 'assistant',
           content: m.content,
           timestamp: new Date(m.createdAt),
-          clientMessageId: m.metadata?.clientMessageId as string | undefined,
+          metadata: m.metadata, clientMessageId, attachments,
           ui_blocks
         };
       });
@@ -1215,7 +1201,7 @@ export default function KaiCommand() {
         // Second pass: merge existing messages, replacing optimistic ones that match clientMessageId
         prev.forEach(msg => {
           // Check if this is an optimistic message that has been saved to server
-          if (msg.id.startsWith('client-') && clientIdMap.has(msg.id)) {
+          if (msg.clientMessageId && clientIdMap.has(msg.clientMessageId)) {
             // Skip this optimistic message - it's already in messageMap with server ID
             return;
           }
@@ -1229,16 +1215,13 @@ export default function KaiCommand() {
         const finalMessages = Array.from(messageMap.values()).sort((a, b) => 
           new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
         );
-        const testCard = finalMessages.find(m => m.id === 'hardcoded-test-card');
-        if (testCard) {
-        }
         return finalMessages;
       });
     } else if (messagesQuery.data && messagesQuery.data.length === 0) {
       // Don't clear messages if onboarding is active — onboarding messages live in local state only
       setMessages(prev => {
         const hasOnboardingMessages = prev.some(m => (m as any).isOnboarding);
-        if (hasOnboardingMessages) return prev;
+        if (hasOnboardingMessages || sendingRef.current) return prev;
         return [];
       });
     }
@@ -1374,7 +1357,7 @@ export default function KaiCommand() {
   // Auto-select first conversation on initial load
   // Don't auto-select if onboarding is active — onboarding runs in a clean state without existing messages
   useEffect(() => {
-    if (!selectedConversationId && conversations.length > 0 && !isOnboardingActive) {
+    if (!sendingRef.current && !selectedConversationId && conversations.length > 0 && !isOnboardingActive) {
       setSelectedConversationId(conversations[0].id);
     }
   }, [conversations, selectedConversationId, isOnboardingActive]);
@@ -1825,7 +1808,7 @@ export default function KaiCommand() {
       if (result.success && result.classes.length > 0) {
         // If a conversation was created, navigate to it
         if (result.conversationId) {
-          setSelectedConversationId(result.conversationId);
+          setSelectedConversationId(String(result.conversationId));
           
           // Refresh conversations to show the new one
           conversationsQuery.refetch();
@@ -2020,37 +2003,6 @@ export default function KaiCommand() {
     setMessages(prev => [...prev, cancelMessage]);
   };
 
-  // Mutation for sending directed messages
-  const sendDirectedMessageMutation = trpc.messaging.sendDirectedMessage.useMutation();
-  
-  // Parse @mentions from message content
-  const parseMentions = (content: string) => {
-    const mentionRegex = /@([A-Za-z][A-Za-z0-9.\s]*?)(?=\s|$|,|\.|!|\?)/g;
-    const mentions: { type: 'student' | 'staff' | 'kai'; name: string; id?: number }[] = [];
-    let match;
-    
-    while ((match = mentionRegex.exec(content)) !== null) {
-      const mentionName = match[1].trim();
-      
-      // Check if it's Kai
-      if (mentionName.toLowerCase() === 'kai') {
-        mentions.push({ type: 'kai', name: 'Kai' });
-        continue;
-      }
-      
-      // Check if it's a staff member
-      const staffMember = staffData?.staff?.find(
-        (s: any) => s.name.toLowerCase() === mentionName.toLowerCase() ||
-                    s.fullName?.toLowerCase() === mentionName.toLowerCase()
-      );
-      
-      if (staffMember) {
-        mentions.push({ type: 'staff', name: staffMember.name, id: staffMember.id });
-      }
-    }
-    
-    return mentions;
-  };
   const handleSendMessage = async (
     source: 'submit' | 'click' | 'keydown' = 'click',
     overrideInput?: string,
@@ -2059,6 +2011,11 @@ export default function KaiCommand() {
     // Use override values if provided, otherwise fall back to state
     const inputText = overrideInput !== undefined ? overrideInput : messageInput;
     const inputAttachments = overrideAttachments !== undefined ? overrideAttachments : attachments;
+    if (sendingRef.current || (!inputText.trim() && !inputAttachments.length)) return;
+    if (inputAttachments.some(a => a.uploading || a.error || !a.url)) {
+      toast.error('Wait for uploads to finish, then remove or retry any failed files.');
+      return;
+    }
     
     // Check subscription status before sending message
     // Don't show paywall while subscription status is still loading
@@ -2066,6 +2023,10 @@ export default function KaiCommand() {
       setPaywallFeatureName('chat messages');
       setShowPaywall(true);
       return;
+    }
+
+    if (/(?:^|\s)@(?!Kai\b)[\p{L}\p{N}_]/iu.test(inputText)) {
+      toast.info('Staff mentions add context here. No message was sent to staff.');
     }
 
     // --- KAI ONBOARDING INTERCEPTION ---
@@ -2105,24 +2066,11 @@ export default function KaiCommand() {
       hasAttachment = false
     ): 'creative_generation' | 'creative_edit' | 'data_query' | 'tutorial_help' | 'greeting' | 'unknown' => {
       const t = text.toLowerCase();
-      // Creative generation keywords — any single match triggers the pipeline
-      const creativeKeywords = [
-        'create', 'design', 'make', 'generate',
-        'flyer', 'poster', 'ad', 'graphic', 'banner',
-        'rack card', 'postcard', 'brochure',
-        'instagram post', 'instagram story', 'facebook ad',
-        'social media', 'promo image', 'promotional image',
-        'marketing image', 'marketing flyer', 'marketing graphic',
-        'image', 'photo', 'picture', 'visual', 'artwork', 'illustration',
-        'advertisement', 'logo',
-      ];
-      const editKeywords = [
-        'edit', 'change', 'remove background', 'add logo',
-        'resize', 'improve', 'make this premium', 'put my logo',
-        'add my logo', 'fix this', 'update this', 'enhance',
-      ];
-      if (creativeKeywords.some(k => t.includes(k))) return 'creative_generation';
-      if (hasAttachment || editKeywords.some(k => t.includes(k))) return 'creative_edit';
+      // Require visual intent. "Leads", "add student" and "create class" are not ad prompts.
+      const visual = /\b(flyer|poster|ad|graphic|banner|rack card|postcard|brochure|instagram post|instagram story|social media post|image|photo|picture|visual|artwork|illustration|advertisement|logo)\b/.test(t);
+      const edit = /\b(edit|crop|resize|add my logo|add logo|put my logo|remove background|enhance)\b/.test(t);
+      if (hasAttachment && (edit || visual)) return 'creative_edit';
+      if (!hasAttachment && visual && (/\b(create|design|make|generate|draw|produce|build)\b/.test(t) || /^(flyer|poster|instagram story|instagram post|banner)\b/.test(t))) return 'creative_generation';
       if (t.includes('how many') || t.includes('count') || t.includes('show me') || t.includes('list')) return 'data_query';
       if (t.includes('how do i') || t.includes('show me how') || t.includes('tutorial')) return 'tutorial_help';
       if (t.includes('hello') || t.includes('hi') || t.includes('hey')) return 'greeting';
@@ -2133,7 +2081,7 @@ export default function KaiCommand() {
     // IMPORTANT: Only return values the backend enum accepts:
     //   instagram_post | instagram_story | facebook_ad | flyer | website_banner
     // Natural-language formats like "rack card", "postcard", "brochure" all map to "flyer".
-    const parseSize = (text: string): string => {
+    const parseSize = (text: string): 'instagram_post' | 'instagram_story' | 'facebook_ad' | 'flyer' | 'website_banner' => {
       const t = text.toLowerCase();
       // Rack card / postcard / brochure / general print → flyer
       if (
@@ -2171,9 +2119,9 @@ export default function KaiCommand() {
       const program = programMatch ? programMatch[1].trim() : null;
       if (program && program.length >= 2 && program.length < 40) {
         const cap = program.charAt(0).toUpperCase() + program.slice(1);
-        return `Got it — I’m creating a ${humanLabel} for ${cap} now. This takes about 10–15 seconds.`;
+        return `Got it — I’m creating a ${humanLabel} for ${cap} now.`;
       }
-      return `Got it — I’m creating that ${humanLabel} now. This takes about 10–15 seconds.`;
+      return `Got it — I’m creating that ${humanLabel} now.`;
     };
 
     const hasImageAttachments = inputAttachments.some(
@@ -2185,83 +2133,12 @@ export default function KaiCommand() {
     const imageAttachments = inputAttachments.filter(
       att => att.fileType?.startsWith('image/') && att.url && !att.uploading && !att.error
     );
-    if ((imageAttachments.length > 0 && inputText.trim().length > 2) || chatIntent === 'creative_edit') {
+    if (chatIntent === 'creative_edit' && imageAttachments.length) {
+      // The text-to-image service does not accept source pixels. Use the real editor instead.
       const firstImage = imageAttachments[0];
-      // Convert image URL to base64 for the API
-      const fetchBase64 = async (url: string): Promise<string> => {
-        if (url.startsWith('data:')) {
-          return url.split(',')[1];
-        }
-        const resp = await fetch(url);
-        const blob = await resp.blob();
-        return new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve((reader.result as string).split(',')[1]);
-          reader.onerror = reject;
-          reader.readAsDataURL(blob);
-        });
-      };
-
-      const userMsg: Message = {
-        id: (messageIdCounterRef.current++).toString(),
-        role: 'user',
-        content: inputText.trim(),
-        timestamp: new Date(),
-        attachments: [...inputAttachments],
-      };
-      setMessages(prev => [...prev, userMsg]);
-      setMessageInput('');
-      setAttachments([]);
-      setIsLoading(true);
-
-      const ackMsg: Message = {
-        id: (messageIdCounterRef.current++).toString(),
-        role: 'assistant',
-        content: `Got your image! Editing it now — this takes about 10–15 seconds.`,
-        timestamp: new Date(),
-      };
-      setMessages(prev => [...prev, ackMsg]);
-
-      try {
-        const base64 = await fetchBase64(firstImage.url);
-        const result = await generateFromChatMutation.mutateAsync({
-          prompt: inputText.trim(),
-          size: 'instagram_post',
-          sourceImageBase64: base64,
-          sourceMimeType: firstImage.fileType || 'image/png',
-        });
-
-        const cardData: CreativePreviewCardData = {
-          imageUrl: result.imageUrl,
-          imageBase64: result.imageBase64,
-          mimeType: result.mimeType,
-          prompt: result.prompt,
-          size: result.size,
-          assetId: result.assetId,
-          savedToLibrary: result.savedToLibrary,
-        };
-
-        const creativeMsg: Message = {
-          id: (messageIdCounterRef.current++).toString(),
-          role: 'assistant',
-          content: result.savedToLibrary
-            ? `Here's your edited image! Saved to Creative Library.`
-            : `Here's your edited image!`,
-          timestamp: new Date(),
-          creativeImage: cardData,
-        };
-        setMessages(prev => [...prev, creativeMsg]);
-      } catch (err: any) {
-        const errMsg: Message = {
-          id: (messageIdCounterRef.current++).toString(),
-          role: 'assistant',
-          content: `Sorry, I couldn't edit that image: ${err?.message ?? 'Unknown error'}. You can also try the Edit Image tab in Kai Creative.`,
-          timestamp: new Date(),
-        };
-        setMessages(prev => [...prev, errMsg]);
-      } finally {
-        setIsLoading(false);
-      }
+      navigate('/kai/creative', {state:{preloadImage:{
+        imageUrl: firstImage.url, mimeType: firstImage.fileType, tab: 'edit',
+      }}});
       return;
     }
     // --- END UPLOADED IMAGE ROUTE ---
@@ -2269,6 +2146,7 @@ export default function KaiCommand() {
     // ─── CREATIVE GENERATION ROUTE ──────────────────────────────────────────
     // Fires when detectIntent() returns 'creative_generation' (no image attachment)
     if (chatIntent === 'creative_generation') {
+      sendingRef.current = true;
       const userMsg: Message = {
         id: (messageIdCounterRef.current++).toString(),
         role: 'user',
@@ -2318,14 +2196,17 @@ export default function KaiCommand() {
         };
         setMessages(prev => [...prev, creativeMsg]);
       } catch (err: any) {
+        setMessageInput(draft => draft || inputText);
+        setAttachments(files => files.length ? files : inputAttachments);
         const errMsg: Message = {
           id: (messageIdCounterRef.current++).toString(),
           role: 'assistant',
-          content: `Sorry, I couldn’t generate that image: ${err?.message ?? 'Unknown error'}. Try rephrasing or visit Kai Creative directly.`,
+          content: 'I couldn’t generate this image. Include the program, audience and offer, or use the Design tab in Kai Creative.',
           timestamp: new Date(),
         };
         setMessages(prev => [...prev, errMsg]);
       } finally {
+        sendingRef.current = false;
         setIsLoading(false);
       }
       return;
@@ -2361,49 +2242,21 @@ export default function KaiCommand() {
     }
 
     // Build message content - attachments are stored separately, not as markdown links
-    let messageContent = inputText;
+    const messageContent = inputText.trim() || inputAttachments.map(a => a.fileName).join(', ');
     // Don't append attachment URLs to message content - they'll be rendered as attachment cards
     
-    // Parse mentions from the message
-    const mentions = parseMentions(messageContent);
-    const kaiMentioned = mentions.some(m => m.type === 'kai');
-    const staffMentions = mentions.filter(m => m.type === 'staff' && m.id);
-    
-    // Route messages to staff inboxes
-    for (const staffMention of staffMentions) {
-      if (staffMention.id) {
-        try {
-          await sendDirectedMessageMutation.mutateAsync({
-            recipientType: 'staff',
-            recipientId: staffMention.id,
-            content: messageContent,
-            kaiMentioned,
-            attachments: inputAttachments.map(att => ({
-              url: att.url || '',
-              name: att.fileName,
-              type: att.fileType,
-              size: att.fileSize,
-            })),
-          });
-          toast.success(`Message sent to ${staffMention.name}'s inbox`);
-        } catch (error) {
-          console.error('Failed to send directed message:', error);
-        }
-      }
-    }
-
     // Store input before clearing
     const currentInput = messageContent;
     setMessageInput('');
     setAttachments([]); // Clear attachments after sending
     setIsLoading(true);
 
-        // Auto-create conversation if we're in a new conversation
+    // Persist the first turn, even on a fresh account with no existing threads.
     let conversationId = selectedConversationId && !selectedConversationId.startsWith('new-') 
       ? parseInt(selectedConversationId) 
       : null;
     
-    if (!conversationId && selectedConversationId?.startsWith('new-')) {
+    if (!conversationId) {
       try {
         const result = await createConversationMutation.mutateAsync({
           title: currentInput.slice(0, 50) // Use first 50 chars as title
@@ -2417,6 +2270,8 @@ export default function KaiCommand() {
         const errorMessage = error instanceof Error ? error.message : 'Failed to create conversation';
         console.error('[handleSendMessage] Auto-create failed:', errorMessage, error);
         toast.error(`Failed to create conversation: ${errorMessage}`);
+        setMessageInput(draft => draft || currentInput);
+        setAttachments(files => files.length ? files : inputAttachments);
         setIsLoading(false);
         sendingRef.current = false; // Release lock on early return
         return;
@@ -2424,7 +2279,7 @@ export default function KaiCommand() {
     }
     
     // Optimistic UI update: Add user message to local state immediately with clientMessageId
-    const clientMessageId = crypto.randomUUID();
+    const clientMessageId = 'client-' + (globalThis.crypto?.randomUUID?.() ?? String(messageIdCounterRef.current++));
     const optimisticUserMessage: Message = {
       id: clientMessageId,
       clientMessageId: clientMessageId, // Store for deduplication
@@ -2438,18 +2293,27 @@ export default function KaiCommand() {
     
     if (conversationId) {
       try {
-        const messageResult = await addMessageMutation.mutateAsync({
+        const stored = await addMessageMutation.mutateAsync({
           conversationId,
           role: 'user',
           content: currentInput,
-          metadata: JSON.stringify({ clientMessageId })
+          metadata: JSON.stringify({
+            clientMessageId,
+            attachments: inputAttachments
+              .filter(a => /^(https:\/\/|\/[^/])/.test(a.url) && a.url.length < 2048)
+              .map(({id, fileName, fileType, fileSize, url, storageKey}) => ({id, fileName, fileType, fileSize, url, storageKey}))
+          })
         });
+        setMessages(prev => prev.map(m => m.id === clientMessageId ? {...m, id:String(stored.id)} : m));
+        void utils.kai.getConversations.invalidate();
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Failed to save message';
         console.error('[handleSendMessage] Failed to save message:', errorMessage, error);
         toast.error(`Failed to save message: ${errorMessage}`);
         // Remove the optimistic message on error
         setMessages(prev => prev.filter(m => m.id !== optimisticUserMessage.id));
+        setMessageInput(draft => draft || currentInput);
+        setAttachments(files => files.length ? files : inputAttachments);
         setIsLoading(false);
         sendingRef.current = false; // Release lock on early return
         return;
@@ -2457,29 +2321,7 @@ export default function KaiCommand() {
     } else {
     }
 
-    // Determine if this is a solo conversation (1 human + Kai)
-    // Get conversation data to check participant count
-    const currentConversation = conversationsQuery.data?.find(
-      c => c.id.toString() === selectedConversationId
-    );
-    
-    let isSoloConversation = true; // Default to solo for new conversations
-    if (currentConversation && currentConversation.participantIds) {
-      try {
-        const participantIds = JSON.parse(currentConversation.participantIds);
-        // Solo = 1 human participant (Kai is implicit)
-        isSoloConversation = participantIds.length === 1;
-      } catch (e) {
-        console.error('Failed to parse participantIds:', e);
-      }
-    }
-    
-    // Get Kai response if:
-    // 1. @Kai was mentioned explicitly, OR
-    // 2. This is a solo conversation (auto-respond)
-    const shouldKaiRespond = kaiMentioned || isSoloConversation;
-    
-    if (shouldKaiRespond) {
+    // Mentions are context for Kai only, never outbound messages.
       try {
         const stats = statsQuery.data;
         // Build conversation history for context (last 20 messages, excluding onboarding)
@@ -2492,13 +2334,13 @@ export default function KaiCommand() {
           }));
         const payload = {
           message: currentInput,
-          organizationId: 1, // TODO: Get from user context when multi-org is implemented
+          organizationId: user?.activeOrgId ?? undefined,
           conversationHistory: historyMessages,
           context: stats ? {
-            totalStudents: stats.totalStudents,
-            activeStudents: stats.activeStudents,
-            totalLeads: stats.totalLeads,
-            totalClasses: stats.totalClasses
+            totalStudents: stats.total_students,
+            activeStudents: stats.active_students,
+            totalLeads: stats.total_leads,
+            todaysClasses: stats.todays_classes.length
           } : undefined
         };
         const response = await kaiChatMutation.mutateAsync(payload);
@@ -2529,7 +2371,6 @@ export default function KaiCommand() {
           role: 'assistant',
           content: response.response,
           timestamp: new Date(),
-          attachments: response.attachments || [],
           audioUrl,
           audioDuration,
           ui_blocks: response.ui_blocks || [] // Include UI blocks from backend
@@ -2561,7 +2402,7 @@ export default function KaiCommand() {
                 audioDuration
               })
             });
-            // Refresh conversations to update preview
+            setMessages(prev => prev.map(m => m.id === aiMessage.id ? {...m, id: String(aiMessageResult.id)} : m));
             await utils.kai.getConversations.invalidate();
           } catch (error) {
             console.error('[handleSendMessage] Failed to save AI message:', error);
@@ -2570,7 +2411,8 @@ export default function KaiCommand() {
         } else {
         }
       } catch (error) {
-        console.error('SEND_FAILED', error);
+        setMessageInput(draft => draft || currentInput);
+        setAttachments(files => files.length ? files : inputAttachments);
         // Classify error type
         let errorType: 'timeout' | 'network' | 'validation' | 'server' | 'unknown' = 'unknown';
         let errorMessage = 'Failed to get AI response';
@@ -2590,19 +2432,6 @@ export default function KaiCommand() {
           }
         }
         
-        // Enhanced error logging with full details
-        const errorDetails = {
-          errorType,
-          errorMessage,
-          errorStack: error instanceof Error ? error.stack : 'No stack trace',
-          errorName: error instanceof Error ? error.name : 'Unknown',
-          timestamp: new Date().toISOString(),
-          userMessage: currentInput
-        };
-        
-        console.error('[handleSendMessage] AI call failed:', errorDetails);
-        console.error('[handleSendMessage] Full error object:', error);
-        
         // Toast notification for user
         toast.error(`AI Error: ${errorMessage}`);
         
@@ -2617,8 +2446,6 @@ export default function KaiCommand() {
         // Reset error dismissed flag so error shows
         setErrorDismissed(false);
         
-        // Remove from pending set on error
-        pendingMessageIdsRef.current.delete(messageId);
         console.error('[SEND] error', error);
       } finally {
         // CRITICAL: Always reset sending lock in finally block
@@ -2629,23 +2456,12 @@ export default function KaiCommand() {
           messageInputRef.current?.focus();
         }, 100);
       }
-    } else {
-      // No Kai response in group conversation without @Kai mention
-      setIsLoading(false);
-      // Remove from pending set
-      pendingMessageIdsRef.current.delete(messageId);
-      // Release lock
-      sendingRef.current = false;
-      // Maintain input focus
-      setTimeout(() => {
-        messageInputRef.current?.focus();
-      }, 100);
-      if (staffMentions.length === 0) {
-        // No mentions at all in group conversation - show hint
-        toast.info('In group conversations, use @Kai to get AI assistance or @Staff to message team members');
-      }
-    }
   };
+
+  useEffect(() => {
+    latestSend.current = handleSendMessage;
+    return () => { latestSend.current = null; };
+  }, [handleSendMessage]);
 
   // Removed handleKeyPress - Enter key is now handled by MentionInput.tsx via form.requestSubmit()
 
@@ -2683,7 +2499,7 @@ export default function KaiCommand() {
     if (activeTab === 'active') {
       passesTabFilter = !c.archivedAt; // Show only non-archived
     } else if (activeTab === 'archived') {
-      passesTabFilter = c.archivedAt; // Show only archived
+      passesTabFilter = Boolean(c.archivedAt); // Show only archived
     }
     
     if (!passesTabFilter) return false;
@@ -3031,8 +2847,7 @@ export default function KaiCommand() {
                       getStatusColor={getStatusColor}
                       isSelected={selectedConversationId === conv.id}
                       onClick={() => {
-                        setSelectedConversationId(conv.id);
-                        setMessages([]);
+                        if (!sendingRef.current && selectedConversationId !== conv.id) { setMessages([]); setSelectedConversationId(conv.id); }
                       }}
                       onDelete={handleDeleteConversation}
                       onArchive={handleArchiveConversation}
@@ -3058,8 +2873,7 @@ export default function KaiCommand() {
                       getStatusColor={getStatusColor}
                       isSelected={selectedConversationId === conv.id}
                       onClick={() => {
-                        setSelectedConversationId(conv.id);
-                        setMessages([]);
+                        if (!sendingRef.current && selectedConversationId !== conv.id) { setMessages([]); setSelectedConversationId(conv.id); }
                       }}
                       onDelete={handleDeleteConversation}
                       onArchive={handleArchiveConversation}
@@ -3085,8 +2899,7 @@ export default function KaiCommand() {
                       getStatusColor={getStatusColor}
                       isSelected={selectedConversationId === conv.id}
                       onClick={() => {
-                        setSelectedConversationId(conv.id);
-                        setMessages([]);
+                        if (!sendingRef.current && selectedConversationId !== conv.id) { setMessages([]); setSelectedConversationId(conv.id); }
                       }}
                       onDelete={handleDeleteConversation}
                       onArchive={handleArchiveConversation}
@@ -3338,7 +3151,7 @@ export default function KaiCommand() {
                 size="icon" 
                 onClick={handleAddStaff}
                 className={`h-8 w-8 ${isCinematic ? 'hover:bg-[rgba(255,255,255,0.15)]' : isDark ? 'hover:bg-[rgba(255,255,255,0.08)]' : ''}`} 
-                title="Add Staff to Conversation"
+                title="Open staff directory" aria-label="Open staff directory"
               >
                 <Users className={`w-4 h-4 ${isCinematic ? 'text-white' : isDark ? 'text-[rgba(255,255,255,0.55)]' : 'text-slate-500'}`} />
               </Button>
@@ -3519,7 +3332,7 @@ export default function KaiCommand() {
                   {/* Mission Directives Carousel */}
                   <div className={`w-full ${isCinematic ? 'mt-4' : ''} transition-all duration-500`}
                     style={Object.assign(
-                      { position: 'relative', paddingLeft: '48px', paddingRight: '48px', overflow: 'visible', isolation: 'isolate', zIndex: 10 },
+                      { position: 'relative', paddingLeft: '48px', paddingRight: '48px', overflow: 'visible', isolation: 'isolate', zIndex: 10 } as const,
                       isCinematic ? { animation: 'cinematicTextSlideUp 0.6s ease-out 0.5s both' } : {}
                     )}
                   >
@@ -3645,7 +3458,7 @@ export default function KaiCommand() {
                     <div key={message.id} className="flex gap-3 relative" style={{ zIndex: 30 }}>
                       {message.role === 'user' ? (
                         <>
-                          <UserAvatar photoUrl={user?.photoUrl} name={user?.name} size="sm" />
+                          <UserAvatar photoUrl={user?.photoUrl} name={user?.name ?? undefined} size="sm" />
                           <div className="flex-1">
                             <div 
                               className={`font-medium mb-1`}
@@ -3737,7 +3550,8 @@ export default function KaiCommand() {
                             {/* Schedule Import Action Buttons */}
                             {message.metadata && (() => {
                               try {
-                                const metadata = typeof message.metadata === 'string' ? JSON.parse(message.metadata) : message.metadata;
+                                const metadata = JSON.parse(message.metadata);
+                                if (!selectedConversationId || !/^\d+$/.test(selectedConversationId)) return null;
                                 if (metadata.extractedClasses && metadata.extractedClasses.length > 0) {
                                   return (
                                     <div className="mt-4 flex gap-2">
@@ -3752,7 +3566,7 @@ export default function KaiCommand() {
                                             if (result.success) {
                                               toast.success(`Successfully imported ${result.createdCount} classes`);
                                               // Archive the conversation
-                                              await archiveConversationMutation.mutateAsync({ id: selectedConversationId! });
+                                              await archiveConversationMutation.mutateAsync({ id: Number(selectedConversationId) });
                                               conversationsQuery.refetch();
                                             } else {
                                               toast.error(result.error || 'Failed to import classes');
@@ -3771,7 +3585,7 @@ export default function KaiCommand() {
                                       <button
                                         onClick={async () => {
                                           try {
-                                            await archiveConversationMutation.mutateAsync({ id: selectedConversationId! });
+                                            await archiveConversationMutation.mutateAsync({ id: Number(selectedConversationId) });
                                             toast.success('Schedule import rejected');
                                             conversationsQuery.refetch();
                                           } catch (error: any) {
@@ -3972,10 +3786,10 @@ export default function KaiCommand() {
                                 <CreativePreviewCard
                                   data={message.creativeImage}
                                   onRetry={() => {
-                                    handleSendMessage(message.creativeImage!.prompt, 'retry');
+                                    void handleSendMessage('click', message.creativeImage!.prompt, []);
                                   }}
-                                  onEdit={(_data) => {
-                                    navigate('/kai/creative');
+                                  onEdit={(image) => {
+                                    navigate('/kai/creative', {state:{preloadImage:image}});
                                   }}
                                 />
                               </div>
@@ -3984,7 +3798,6 @@ export default function KaiCommand() {
                             {/* Render UI blocks (student cards, lists, etc.) */}
                             {message.ui_blocks && message.ui_blocks.length > 0 && (
                               <>
-                                {console.log('[KaiCommand] Rendering ui_blocks for message:', message.id, message.ui_blocks)}
                                 <UIBlockRenderer 
                                 blocks={message.ui_blocks} 
                                 onBlockClick={(block) => {
@@ -4002,19 +3815,16 @@ export default function KaiCommand() {
                                       type: 'student_list',
                                       studentIds: block.studentIds,
                                     });
-                                    setIsResultsPanelOpen(true);
                                   } else if (block.type === 'lead_card' && block.leadId) {
                                     setResultsPanelData({
                                       type: 'lead_list',
                                       leadIds: [block.leadId],
                                     });
-                                    setIsResultsPanelOpen(true);
                                   } else if (block.type === 'lead_list' && block.leadIds) {
                                     setResultsPanelData({
                                       type: 'lead_list',
                                       leadIds: block.leadIds,
                                     });
-                                    setIsResultsPanelOpen(true);
                                   }
                                 }}
                                 theme={isCinematic ? 'cinematic' : isDark ? 'dark' : 'light'}
@@ -4181,7 +3991,7 @@ export default function KaiCommand() {
               onSubmit={(value, mentions) => {
                 handleSendMessage('submit');
               }}
-              placeholder={premiumCinema?"Ask KAI anything...":"Issue directive... Type @ to assign"}
+              placeholder={premiumCinema?"Ask KAI anything...":"Ask Kai… Type @ to add context"}
               theme={isCinematic ? 'cinematic' : isDark ? 'dark' : 'light'}
               variant="apple"
             />
@@ -4244,25 +4054,6 @@ export default function KaiCommand() {
         data={resultsPanelData} 
         onClose={() => setResultsPanelData(null)} 
       />
-      
-      {/* Add Staff to Conversation Modal */}
-      <AlertDialog open={showAddStaffModal} onOpenChange={setShowAddStaffModal}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Add Staff to Conversation</AlertDialogTitle>
-            <AlertDialogDescription>
-              Select staff members to add to this conversation. They will be able to see all messages and participate.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="py-4 space-y-4">
-            <p className="text-sm text-slate-600">Feature coming soon - Staff management will be available in the next update.</p>
-            <p className="text-xs text-slate-500">For now, you can mention staff members using @mention in your messages.</p>
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Close</AlertDialogCancel>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
       
       {/* Delete All Messages Confirmation Dialog */}
       <AlertDialog open={isDeleteAllDialogOpen} onOpenChange={setIsDeleteAllDialogOpen}>
@@ -4356,7 +4147,7 @@ export default function KaiCommand() {
               {filteredConversations.map(conv => (
                 <button
                   key={conv.id}
-                  onClick={() => { setSelectedConversationId(conv.id); setMobileOpsOpen(false); }}
+                  onClick={() => { if (!sendingRef.current && selectedConversationId !== conv.id) { setMessages([]); setSelectedConversationId(conv.id); } setMobileOpsOpen(false); }}
                   className={`w-full text-left px-3 py-2.5 rounded-lg transition-colors ${
                     selectedConversationId === conv.id
                       ? 'bg-primary/20 border border-primary/40'

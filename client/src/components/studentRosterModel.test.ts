@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {birthAge,studentCoords,activityShare,beltTone} from "./studentRosterModel";
+import {birthAge,studentCoords,activityShare,beltTone,studentDate} from "./studentRosterModel";
 describe("Student roster data",()=>{
  it("calculates age by birthday, without UTC date drift or invented values",()=>{
   const now=new Date(2026,11,13,12);
@@ -8,6 +8,9 @@ describe("Student roster data",()=>{
   expect(birthAge(null,now)).toBeNull();
   expect(birthAge("2027-01-01",now)).toBeNull();
   expect(birthAge("2010-02-30",now)).toBeNull();
+ });
+ it("preserves calendar dates across browser time zones",()=>{
+  expect(studentDate("2026-12-13")).toBe("Dec 13, 2026");
  });
  it("only maps valid recorded coordinates",()=>{
   const base={id:1,firstName:"Test",lastName:"Student"};

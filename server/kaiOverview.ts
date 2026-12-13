@@ -11,7 +11,7 @@ function dateKey(value:Date|string|null|undefined):string {
  return value instanceof Date ? value.toISOString().slice(0,10) : String(value).slice(0,10);
 }
 function plusDays(key:string,n:number){return new Date(Date.parse(key+"T12:00:00Z")+n*DAY).toISOString().slice(0,10);}
-function schoolDate(now:Date,timezone:string){
+export function schoolDate(now:Date,timezone:string){
  try {const parts=new Intl.DateTimeFormat("en-CA",{timeZone:timezone,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(now);const get=(type:string)=>parts.find(p=>p.type===type)?.value;return `${get("year")}-${get("month")}-${get("day")}`;}catch{return dateKey(now);}
 }
 function daysOf(value:string|null):number[]{
@@ -19,11 +19,11 @@ function daysOf(value:string|null):number[]{
  let list:unknown[];try{const parsed=JSON.parse(value);list=Array.isArray(parsed)?parsed:[parsed];}catch{list=value.split(/[,;|\s]+/);}
  return [...new Set(list.map(item=>{const key=String(item).toLowerCase().trim();return /^[0-6]$/.test(key)?Number(key):DAYS.findIndex(day=>day.startsWith(key)&&key.length>=3);}).filter(i=>i>=0))];
 }
-export function scheduledClasses(courses:Course[],sessions:Session[],today:string){
+export function scheduledOccurrences<T extends Course>(courses:T[],sessions:Session[],today:string){
  const day=new Date(today+"T12:00:00Z").getUTCDay();
  const monday=plusDays(today,-((day+6)%7)),last=plusDays(monday,6);
  const byCourse=new Map(courses.map(c=>[c.id,c]));
- const occurrences=new Map<string,Course>();
+ const occurrences=new Map<string,T>();
  for(let i=0;i<7;i++){
   const date=plusDays(monday,i),weekday=new Date(date+"T12:00:00Z").getUTCDay();
   for(const c of courses){
@@ -45,9 +45,13 @@ export function scheduledClasses(courses:Course[],sessions:Session[],today:strin
   if(row.status==="cancelled")occurrences.delete(key);else occurrences.set(key,c);
  }
  const todayClasses=[...occurrences].filter(([key])=>key.startsWith(today+":")).map(([,c])=>c);
+ return {todayClasses,weeklyClasses:occurrences.size};
+}
+export function scheduledClasses(courses:Course[],sessions:Session[],today:string){
+ const {todayClasses,weeklyClasses}=scheduledOccurrences(courses,sessions,today);
  const capacity=todayClasses.reduce((n,c)=>n+Math.max(0,c.capacity),0);
  const enrolled=todayClasses.reduce((n,c)=>n+Math.max(0,c.enrolled),0);
- return {weeklyClasses:occurrences.size,todayClasses:todayClasses.length,capacityPercent:capacity?Math.min(100,Math.round(enrolled/capacity*100)):null,openCapacity:todayClasses.filter(c=>c.capacity>0&&c.enrolled/c.capacity<.6).length};
+ return {weeklyClasses,todayClasses:todayClasses.length,capacityPercent:capacity?Math.min(100,Math.round(enrolled/capacity*100)):null,openCapacity:todayClasses.filter(c=>c.capacity>0&&c.enrolled/c.capacity<.6).length};
 }
 export async function getKaiOverview(orgId:number|null|undefined){
  if(!orgId)return null;

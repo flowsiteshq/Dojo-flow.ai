@@ -1,36 +1,63 @@
-import { publicProcedure, router } from "./_core/trpc";
+import { router } from "./_core/trpc";
+import { billingOwnerProcedure, platformCatalogProcedure } from "./commerceAccess";
 import { z } from "zod";
-// TODO: These tables don't exist in schema yet
-// import { 
-//   billingApplications, 
-//   billingDocuments, 
-//   paymentMethods,
-//   billingTransactions 
-// } from "../drizzle/schema";
-const billingApplications = null as any;
-const billingDocuments = null as any;
-const paymentMethods = null as any;
-const billingTransactions = null as any;
+import { and, asc, eq, desc, inArray } from "drizzle-orm";
 import { getDb } from "./db";
-import { eq, desc } from "drizzle-orm";
-import { storagePut } from "./_core/storage";
+import { TRPCError } from "@trpc/server";
+import { addOns, discounts, oneTimeFees, organizations, studentTuition, students } from "../drizzle/schema";
+import { schoolDate } from "./kaiOverview";
+import { assertSchool } from "./commercePolicy";
+import { openTuition } from "./tuitionLedger";
+
+// Keep the legacy catalog API aligned with the existing MySQL enum columns.
+// A fee type describes its purpose, not a billing interval.
+const feePurpose = z.enum(oneTimeFees.feeType.enumValues);
+const discountScope = z.enum(discounts.appliesTo.enumValues);
+const category = z.enum(addOns.addOnType.enumValues);
 
 export const billingRouter = router({
+  // Tuition has no organization column. Use the authenticated tenant in SQL.
+  // The organization input partitions client caches and cannot grant access.
+  getOpenTuition: billingOwnerProcedure
+    .input(z.object({organizationId:z.number().int().positive()}))
+    .query(async ({ctx,input}) => {
+    const {db,currentOrganizationId} = ctx;
+    assertSchool(currentOrganizationId,input.organizationId);
+    if (!db) throw new TRPCError({code:"SERVICE_UNAVAILABLE"});
+    try {
+      const [school] = await db.select({timezone:organizations.timezone})
+        .from(organizations).where(eq(organizations.id,currentOrganizationId)).limit(1);
+      if (!school?.timezone) throw new Error("Missing school");
+      const today = schoolDate(new Date(),school.timezone);
+      const invoices = await db.select({
+        id:studentTuition.id, studentId:students.id, firstName:students.firstName,
+        lastName:students.lastName, amount:studentTuition.amount, dueDate:studentTuition.dueDate,
+        status:studentTuition.status
+      }).from(studentTuition)
+        .innerJoin(students,eq(students.id,studentTuition.studentId))
+        .where(and(eq(students.organizationId,currentOrganizationId),
+          inArray(studentTuition.status,["pending","overdue"])))
+        .orderBy(asc(studentTuition.dueDate),asc(studentTuition.id));
+      return openTuition(invoices,today);
+    } catch {
+      throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Tuition records unavailable."});
+    }
+  }),
   // Get all programs for billing structure
-  getPrograms: publicProcedure
-    .query(async () => {
+  getPrograms: billingOwnerProcedure
+    .query(async ({ctx}) => {
       const db = await getDb();
-      if (!db) return [];
+      if (!db) throw new Error("Database not available");
       
       const { programs } = await import("../drizzle/schema");
       const { desc } = await import("drizzle-orm");
       
-      const result = await db.select().from(programs).orderBy(desc(programs.createdAt));
+      const result = await db.select().from(programs).where(eq(programs.organizationId,ctx.currentOrganizationId)).orderBy(desc(programs.createdAt));
       return result;
     }),
 
   // Get all membership plans
-  getMembershipPlans: publicProcedure
+  getMembershipPlans: platformCatalogProcedure
     .query(async () => {
       const db = await getDb();
       if (!db) return [];
@@ -43,7 +70,7 @@ export const billingRouter = router({
     }),
 
   // Get all entitlements
-  getEntitlements: publicProcedure
+  getEntitlements: platformCatalogProcedure
     .query(async () => {
       const db = await getDb();
       if (!db) return [];
@@ -56,12 +83,11 @@ export const billingRouter = router({
     }),
 
   // Get all fees
-  getFees: publicProcedure
+  getFees: platformCatalogProcedure
     .query(async () => {
       const db = await getDb();
       if (!db) return [];
       
-      const { oneTimeFees } = await import("../drizzle/schema");
       const { desc } = await import("drizzle-orm");
       
       const result = await db.select().from(oneTimeFees).orderBy(desc(oneTimeFees.createdAt));
@@ -69,12 +95,11 @@ export const billingRouter = router({
     }),
 
   // Get all discounts
-  getDiscounts: publicProcedure
+  getDiscounts: platformCatalogProcedure
     .query(async () => {
       const db = await getDb();
       if (!db) return [];
       
-      const { discounts } = await import("../drizzle/schema");
       const { desc } = await import("drizzle-orm");
       
       const result = await db.select().from(discounts).orderBy(desc(discounts.createdAt));
@@ -82,12 +107,11 @@ export const billingRouter = router({
     }),
 
   // Get all add-ons
-  getAddOns: publicProcedure
+  getAddOns: platformCatalogProcedure
     .query(async () => {
       const db = await getDb();
       if (!db) return [];
       
-      const { addOns } = await import("../drizzle/schema");
       const { desc } = await import("drizzle-orm");
       
       const result = await db.select().from(addOns).orderBy(desc(addOns.createdAt));
@@ -96,7 +120,7 @@ export const billingRouter = router({
 
   // ========== PROGRAMS CRUD ==========
   
-  createProgram: publicProcedure
+  createProgram: billingOwnerProcedure
     .input(z.object({
       name: z.string().min(1),
       description: z.string().optional(),
@@ -105,17 +129,17 @@ export const billingRouter = router({
       ageRange: z.string().optional(),
       showOnKiosk: z.number().default(1),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
       const { programs } = await import("../drizzle/schema");
       
-      const [program] = await db.insert(programs).values(input);
+      const [program] = await db.insert(programs).values({...input,organizationId:ctx.currentOrganizationId,type:"membership"});
       return program;
     }),
 
-  updateProgram: publicProcedure
+  updateProgram: billingOwnerProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().min(1).optional(),
@@ -125,7 +149,7 @@ export const billingRouter = router({
       ageRange: z.string().optional(),
       showOnKiosk: z.number().optional(),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
@@ -134,29 +158,29 @@ export const billingRouter = router({
       const { id, ...updates } = input;
       await db.update(programs)
         .set(updates)
-        .where(eq(programs.id, id));
+        .where(and(eq(programs.id, id),eq(programs.organizationId,ctx.currentOrganizationId)));
       
       return { success: true };
     }),
 
-  deleteProgram: publicProcedure
+  deleteProgram: billingOwnerProcedure
     .input(z.object({
       id: z.number(),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
       const { programs } = await import("../drizzle/schema");
       
-      await db.delete(programs).where(eq(programs.id, input.id));
+      await db.delete(programs).where(and(eq(programs.id, input.id),eq(programs.organizationId,ctx.currentOrganizationId)));
       return { success: true };
     }),
 
   // ========== MEMBERSHIP PLANS CRUD ==========
   
   // Alias for getPlans
-  getPlans: publicProcedure
+  getPlans: platformCatalogProcedure
     .query(async () => {
       const db = await getDb();
       if (!db) return [];
@@ -168,7 +192,7 @@ export const billingRouter = router({
       return result;
     }),
   
-  createMembershipPlan: publicProcedure
+  createMembershipPlan: platformCatalogProcedure
     .input(z.object({
       name: z.string().min(1),
       description: z.string().optional(),
@@ -235,7 +259,7 @@ export const billingRouter = router({
       return plan;
     }),
 
-  updateMembershipPlan: publicProcedure
+  updateMembershipPlan: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().min(1).optional(),
@@ -294,7 +318,7 @@ export const billingRouter = router({
       return { success: true };
     }),
 
-  deleteMembershipPlan: publicProcedure
+  deleteMembershipPlan: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
     }))
@@ -309,7 +333,7 @@ export const billingRouter = router({
     }),
 
   // Bulk delete membership plans
-  bulkDeleteMembershipPlans: publicProcedure
+  bulkDeleteMembershipPlans: platformCatalogProcedure
     .input(z.object({
       ids: z.array(z.number()),
     }))
@@ -331,7 +355,7 @@ export const billingRouter = router({
 
   // Shorter aliases for Plans
   // Alias for createMembershipPlan with multi-frequency support
-  createPlan: publicProcedure
+  createPlan: platformCatalogProcedure
     .input(z.object({
       name: z.string().min(1),
       description: z.string().optional(),
@@ -433,7 +457,7 @@ export const billingRouter = router({
     }),
 
   // Alias for updateMembershipPlan with multi-frequency support
-  updatePlan: publicProcedure
+  updatePlan: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().min(1).optional(),
@@ -492,7 +516,7 @@ export const billingRouter = router({
       return { success: true };
     }),
 
-  deletePlan: publicProcedure
+  deletePlan: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
     }))
@@ -507,7 +531,7 @@ export const billingRouter = router({
     }),
 
   // Bulk delete plans (alias)
-  bulkDeletePlans: publicProcedure
+  bulkDeletePlans: platformCatalogProcedure
     .input(z.object({
       ids: z.array(z.number()),
     }))
@@ -529,7 +553,7 @@ export const billingRouter = router({
 
   // ========== ENTITLEMENTS CRUD ==========
   
-  createEntitlement: publicProcedure
+  createEntitlement: platformCatalogProcedure
     .input(z.object({
       name: z.string().min(1),
       classesPerWeek: z.number().optional(),
@@ -547,7 +571,7 @@ export const billingRouter = router({
       return entitlement;
     }),
 
-  updateEntitlement: publicProcedure
+  updateEntitlement: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().min(1).optional(),
@@ -570,7 +594,7 @@ export const billingRouter = router({
       return { success: true };
     }),
 
-  deleteEntitlement: publicProcedure
+  deleteEntitlement: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
     }))
@@ -586,11 +610,11 @@ export const billingRouter = router({
 
   // ========== FEES CRUD ==========
   
-  createFee: publicProcedure
+  createFee: platformCatalogProcedure
     .input(z.object({
       name: z.string().min(1),
       amount: z.number(),
-      feeType: z.enum(["one_time", "recurring"]).default("one_time"),
+      feeType: feePurpose.default("other"),
       chargeWhen: z.enum(["signup", "testing_event", "certification_event", "manual"]).default("signup"),
       isRequired: z.number().default(1),
     }))
@@ -598,18 +622,17 @@ export const billingRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      const { oneTimeFees } = await import("../drizzle/schema");
       
       const [fee] = await db.insert(oneTimeFees).values(input);
       return fee;
     }),
 
-  updateFee: publicProcedure
+  updateFee: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().min(1).optional(),
       amount: z.number().optional(),
-      feeType: z.enum(["one_time", "recurring"]).optional(),
+      feeType: feePurpose.optional(),
       chargeWhen: z.enum(["signup", "testing_event", "certification_event", "manual"]).optional(),
       isRequired: z.number().optional(),
     }))
@@ -617,7 +640,6 @@ export const billingRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      const { oneTimeFees } = await import("../drizzle/schema");
       
       const { id, ...updates } = input;
       await db.update(oneTimeFees)
@@ -627,7 +649,7 @@ export const billingRouter = router({
       return { success: true };
     }),
 
-  deleteFee: publicProcedure
+  deleteFee: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
     }))
@@ -635,7 +657,6 @@ export const billingRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      const { oneTimeFees } = await import("../drizzle/schema");
       
       await db.delete(oneTimeFees).where(eq(oneTimeFees.id, input.id));
       return { success: true };
@@ -643,11 +664,12 @@ export const billingRouter = router({
 
   // ========== DISCOUNTS CRUD ==========
   
-  createDiscount: publicProcedure
+  createDiscount: platformCatalogProcedure
     .input(z.object({
       name: z.string().min(1),
       discountType: z.enum(["percentage", "fixed_amount", "waive_fee"]).default("fixed_amount"),
-      discountValue: z.number().optional(),
+      discountValue: z.number(),
+      appliesTo: discountScope,
       eligibilityRules: z.string().optional(),
       requiresApproval: z.number().default(0),
     }))
@@ -655,18 +677,18 @@ export const billingRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      const { discounts } = await import("../drizzle/schema");
       
       const [discount] = await db.insert(discounts).values(input);
       return discount;
     }),
 
-  updateDiscount: publicProcedure
+  updateDiscount: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().min(1).optional(),
       discountType: z.enum(["percentage", "fixed_amount", "waive_fee"]).optional(),
       discountValue: z.number().optional(),
+      appliesTo: discountScope.optional(),
       eligibilityRules: z.string().optional(),
       requiresApproval: z.number().optional(),
     }))
@@ -674,7 +696,6 @@ export const billingRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      const { discounts } = await import("../drizzle/schema");
       
       const { id, ...updates } = input;
       await db.update(discounts)
@@ -684,7 +705,7 @@ export const billingRouter = router({
       return { success: true };
     }),
 
-  deleteDiscount: publicProcedure
+  deleteDiscount: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
     }))
@@ -692,7 +713,6 @@ export const billingRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      const { discounts } = await import("../drizzle/schema");
       
       await db.delete(discounts).where(eq(discounts.id, input.id));
       return { success: true };
@@ -700,11 +720,11 @@ export const billingRouter = router({
 
   // ========== ADD-ONS CRUD ==========
   
-  createAddOn: publicProcedure
+  createAddOn: platformCatalogProcedure
     .input(z.object({
       name: z.string().min(1),
       price: z.number(),
-      category: z.enum(["workshop", "event", "service", "merchandise"]).default("workshop"),
+      category: category.default("workshop"),
       capacity: z.number().optional(),
       currentEnrollment: z.number().default(0),
       description: z.string().optional(),
@@ -713,18 +733,18 @@ export const billingRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      const { addOns } = await import("../drizzle/schema");
       
-      const [addOn] = await db.insert(addOns).values(input);
+      const {category: addOnType, capacity: maxCapacity, ...fields} = input;
+      const [addOn] = await db.insert(addOns).values({...fields, addOnType, maxCapacity});
       return addOn;
     }),
 
-  updateAddOn: publicProcedure
+  updateAddOn: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().min(1).optional(),
       price: z.number().optional(),
-      category: z.enum(["workshop", "event", "service", "merchandise"]).optional(),
+      category: category.optional(),
       capacity: z.number().optional(),
       currentEnrollment: z.number().optional(),
       description: z.string().optional(),
@@ -733,17 +753,16 @@ export const billingRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      const { addOns } = await import("../drizzle/schema");
       
-      const { id, ...updates } = input;
+      const {id, category: addOnType, capacity: maxCapacity, ...updates} = input;
       await db.update(addOns)
-        .set(updates)
+        .set({...updates, addOnType, maxCapacity})
         .where(eq(addOns.id, id));
       
       return { success: true };
     }),
 
-  deleteAddOn: publicProcedure
+  deleteAddOn: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
     }))
@@ -751,7 +770,6 @@ export const billingRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       
-      const { addOns } = await import("../drizzle/schema");
       
       await db.delete(addOns).where(eq(addOns.id, input.id));
       return { success: true };
@@ -760,246 +778,4 @@ export const billingRouter = router({
   // ========== EXISTING BILLING METHODS ==========
 
   // Create PC Bancard application
-  createPCBancardApplication: publicProcedure
-    .input(z.object({
-      provider: z.enum(["pcbancard", "stripe"]),
-      businessName: z.string().optional(),
-      dbaName: z.string().optional(),
-      businessAddress: z.string().optional(),
-      businessPhone: z.string().optional(),
-      ownerName: z.string().optional(),
-      ownerCell: z.string().optional(),
-      managerName: z.string().optional(),
-      managerCell: z.string().optional(),
-      hoursOfOperation: z.string().optional(),
-      daysOfOperation: z.string().optional(),
-      estimatedMonthlyVolume: z.number().optional(),
-      specialInstructions: z.string().optional(),
-    }))
-    .mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const [application] = await db.insert(billingApplications).values({
-        userId: ctx.user?.id,
-        provider: input.provider,
-        status: "draft",
-        businessName: input.businessName,
-        dbaName: input.dbaName,
-        businessAddress: input.businessAddress,
-        businessPhone: input.businessPhone,
-        ownerName: input.ownerName,
-        ownerCell: input.ownerCell,
-        managerName: input.managerName,
-        managerCell: input.managerCell,
-        hoursOfOperation: input.hoursOfOperation,
-        daysOfOperation: input.daysOfOperation,
-        estimatedMonthlyVolume: input.estimatedMonthlyVolume,
-        specialInstructions: input.specialInstructions,
-      });
-
-      return application;
-    }),
-
-  // Upload document to S3
-  uploadDocument: publicProcedure
-    .input(z.object({
-      applicationId: z.number(),
-      documentType: z.enum([
-        "drivers_license",
-        "voided_check",
-        "state_ein",
-        "address_verification",
-        "bank_letter"
-      ]),
-      file: z.any(), // File object from FormData
-    }))
-    .mutation(async ({ input }) => {
-      // In a real implementation, this would handle file upload to S3
-      // For now, we'll create a placeholder record
-      
-      // Generate S3 key
-      const timestamp = Date.now();
-      const s3Key = `billing-documents/${input.applicationId}/${input.documentType}-${timestamp}`;
-      
-      // TODO: Implement actual S3 upload using storagePut
-      // const fileBuffer = await input.file.arrayBuffer();
-      // const result = await storagePut(s3Key, Buffer.from(fileBuffer), input.file.type);
-      
-      // Placeholder URL (in production, this would be the actual S3 URL)
-      const s3Url = `https://s3.amazonaws.com/bucket/${s3Key}`;
-
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const [document] = await db.insert(billingDocuments).values({
-        applicationId: input.applicationId,
-        documentType: input.documentType,
-        s3Key,
-        s3Url,
-        fileName: `${input.documentType}.pdf`,
-        fileSize: 0, // Would be actual file size
-        mimeType: "application/pdf",
-        verified: 0,
-      });
-
-      return document;
-    }),
-
-  // Submit application for review
-  submitApplication: publicProcedure
-    .input(z.object({
-      applicationId: z.number(),
-    }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      await db.update(billingApplications)
-        .set({
-          status: "submitted",
-          submittedAt:new Date().toISOString(),
-        })
-        .where(eq(billingApplications.id, input.applicationId));
-
-      return { success: true };
-    }),
-
-  // Get all applications for current user
-  getApplications: publicProcedure
-    .query(async ({ ctx }) => {
-      if (!ctx.user?.id) {
-        return [];
-      }
-
-      const db = await getDb();
-      if (!db) return [];
-      
-      const applications = await db.select()
-        .from(billingApplications)
-        .where(eq(billingApplications.userId, ctx.user.id))
-        .orderBy(desc(billingApplications.createdAt));
-
-      return applications;
-    }),
-
-  // Get application by ID with documents
-  getApplication: publicProcedure
-    .input(z.object({
-      id: z.number(),
-    }))
-    .query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const [application] = await db.select()
-        .from(billingApplications)
-        .where(eq(billingApplications.id, input.id));
-
-      if (!application) {
-        throw new Error("Application not found");
-      }
-
-      const documents = await db.select()
-        .from(billingDocuments)
-        .where(eq(billingDocuments.applicationId, input.id));
-
-      return {
-        ...application,
-        documents,
-      };
-    }),
-
-  // Get all payment methods
-  getPaymentMethods: publicProcedure
-    .query(async () => {
-      const db = await getDb();
-      if (!db) return [];
-      
-      const methods = await db.select()
-        .from(paymentMethods)
-        .orderBy(desc(paymentMethods.isPrimary), desc(paymentMethods.createdAt));
-
-      return methods;
-    }),
-
-  // Get active payment method
-  getActivePaymentMethod: publicProcedure
-    .query(async () => {
-      const db = await getDb();
-      if (!db) return null;
-      
-      const [method] = await db.select()
-        .from(paymentMethods)
-        .where(eq(paymentMethods.isActive, 1))
-        .orderBy(desc(paymentMethods.isPrimary))
-        .limit(1);
-
-      return method || null;
-    }),
-
-  // Create payment method
-  createPaymentMethod: publicProcedure
-    .input(z.object({
-      provider: z.enum(["pcbancard", "stripe", "square", "other"]),
-      providerName: z.string().optional(),
-      merchantId: z.string().optional(),
-      apiKey: z.string().optional(),
-      apiSecret: z.string().optional(),
-      webhookSecret: z.string().optional(),
-      isActive: z.number().default(0),
-      isPrimary: z.number().default(0),
-      applicationId: z.number().optional(),
-    }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const [method] = await db.insert(paymentMethods).values(input);
-      return method;
-    }),
-
-  // Get recent transactions
-  getTransactions: publicProcedure
-    .input(z.object({
-      limit: z.number().default(50),
-    }))
-    .query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) return [];
-      
-      const transactions = await db.select()
-        .from(billingTransactions)
-        .orderBy(desc(billingTransactions.createdAt))
-        .limit(input.limit);
-
-      return transactions;
-    }),
-
-  // Create transaction
-  createTransaction: publicProcedure
-    .input(z.object({
-      transactionId: z.string(),
-      paymentMethodId: z.number(),
-      studentId: z.number().optional(),
-      customerName: z.string().optional(),
-      customerEmail: z.string().optional(),
-      amount: z.number(),
-      currency: z.string().default("USD"),
-      status: z.enum(["pending", "completed", "failed", "refunded", "disputed"]).default("pending"),
-      cardLast4: z.string().optional(),
-      cardBrand: z.string().optional(),
-      programId: z.number().optional(),
-    }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const [transaction] = await db.insert(billingTransactions).values({
-        ...input,
-        processedAt: input.status === "completed" ? new Date() : undefined,
-      });
-
-      return transaction;
-    }),
 });

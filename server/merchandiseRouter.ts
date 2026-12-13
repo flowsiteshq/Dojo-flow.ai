@@ -1,44 +1,107 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { publicProcedure, protectedProcedure, router } from "./_core/trpc";
+import { publicProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
-import { merchandiseItems, studentMerchandise, students, alertSettings } from "../drizzle/schema";
-import { getActiveAlerts, getAlertHistory, resolveAlert } from "./stockAlertEngine";
-import { triggerStockAlertProcessing } from "./services/scheduler";
-import { trackUsage, getReorderSuggestions, updateReorderAnalytics, recalculateAllReorderPoints, getUsageHistory, calculateConsumptionVelocity } from "./lib/reorder-analytics";
-import { eq, and, inArray } from "drizzle-orm";
-import { sendSMS } from "./_core/twilio";
-import { sendEmail } from "./_core/sendgrid";
+import { schoolManager, schoolReader } from "./schoolManagement";
+import {
+  merchandiseItems,
+  studentMerchandise,
+  students,
+  stockAlerts,
+  stockUsageHistory,
+} from "../drizzle/schema";
+import {
+  getActiveAlerts,
+  getAlertHistory,
+  resolveAlert,
+} from "./stockAlertEngine";
+
+import {
+  getReorderSuggestions,
+  updateReorderAnalytics,
+  recalculateAllReorderPoints,
+  getUsageHistory,
+  calculateConsumptionVelocity,
+} from "./lib/reorder-analytics";
+import { eq, and, sql, gt, inArray, count } from "drizzle-orm";
+
 import crypto from "crypto";
 
 /**
  * Merchandise Router
  * Handles merchandise items, student fulfillment, and confirmation flow
  */
+const owned = (org: number) => sql`merchandise_items.organization_id = ${org}`;
+const validToken = (token: string) =>
+  and(
+    eq(studentMerchandise.confirmationToken, token),
+    eq(studentMerchandise.fulfillmentStatus, "handed_out"),
+    gt(studentMerchandise.confirmationTokenExpiry, sql`CURRENT_TIMESTAMP`)
+  );
+const tokenInput = z.string().regex(/^[a-f0-9]{64}$/);
+const consumed = () =>
+  new TRPCError({
+    code: "BAD_REQUEST",
+    message: "This receipt link is invalid, expired or already used.",
+  });
+async function checkOwner(org: number, id: number) {
+  const db = await getDb();
+  if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+  const [item] = await db
+    .select({ id: merchandiseItems.id })
+    .from(merchandiseItems)
+    .where(and(owned(org), eq(merchandiseItems.id, id)))
+    .limit(1);
+  if (!item)
+    throw new TRPCError({ code: "NOT_FOUND", message: "Item not found." });
+}
+
 export const merchandiseRouter = router({
+  catalogReady: schoolReader.query(async ({ ctx }) => {
+    try {
+      await ctx.access.db.execute(
+        sql`SELECT organization_id FROM merchandise_items LIMIT 0`
+      );
+      return true;
+    } catch (error) {
+      const e = error as { code?: string; cause?: { code?: string } };
+      if ((e.cause?.code ?? e.code) === "ER_BAD_FIELD_ERROR") return false;
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "Cannot check inventory status.",
+      });
+    }
+  }),
   /**
    * Get all merchandise items
    */
-  getItems: protectedProcedure.query(async () => {
+  getItems: schoolReader.query(async ({ ctx }) => {
     const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
-    
-    const items = await db.select({
-      id: merchandiseItems.id,
-      name: merchandiseItems.name,
-      type: merchandiseItems.type,
-      defaultPrice: merchandiseItems.defaultPrice,
-      requiresSize: merchandiseItems.requiresSize,
-      sizeOptions: merchandiseItems.sizeOptions,
-      description: merchandiseItems.description,
-      imageUrl: merchandiseItems.imageUrl,
-      stockQuantity: merchandiseItems.stockQuantity,
-      lowStockThreshold: merchandiseItems.lowStockThreshold,
-      isActive: merchandiseItems.isActive,
-      createdAt: merchandiseItems.createdAt,
-      updatedAt: merchandiseItems.updatedAt,
-    }).from(merchandiseItems).where(eq(merchandiseItems.isActive, 1));
-    
+    if (!db)
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "Database not initialized",
+      });
+
+    const items = await db
+      .select({
+        id: merchandiseItems.id,
+        name: merchandiseItems.name,
+        type: merchandiseItems.type,
+        defaultPrice: merchandiseItems.defaultPrice,
+        requiresSize: merchandiseItems.requiresSize,
+        sizeOptions: merchandiseItems.sizeOptions,
+        description: merchandiseItems.description,
+        imageUrl: merchandiseItems.imageUrl,
+        stockQuantity: merchandiseItems.stockQuantity,
+        lowStockThreshold: merchandiseItems.lowStockThreshold,
+        isActive: merchandiseItems.isActive,
+        createdAt: merchandiseItems.createdAt,
+        updatedAt: merchandiseItems.updatedAt,
+      })
+      .from(merchandiseItems)
+      .where(and(owned(ctx.access.org), eq(merchandiseItems.isActive, 1)));
+
     return items.map(item => ({
       ...item,
       sizeOptions: item.sizeOptions ? JSON.parse(item.sizeOptions) : null,
@@ -48,68 +111,108 @@ export const merchandiseRouter = router({
   /**
    * Create a new merchandise item
    */
-  createItem: protectedProcedure
-    .input(z.object({
-      name: z.string().min(1),
-      type: z.enum(["uniform", "gear", "belt", "equipment", "other"]),
-      defaultPrice: z.number().int().min(0),
-      requiresSize: z.boolean(),
-      sizeOptions: z.array(z.string()).optional(),
-      description: z.string().optional(),
-      stockQuantity: z.number().int().min(0).optional(),
-      lowStockThreshold: z.number().int().min(0).optional(),
-      imageUrl: z.string().optional(),
-    }))
-    .mutation(async ({ input }) => {
+  createItem: schoolManager
+    .input(
+      z.object({
+        name: z.string().trim().min(1).max(255),
+        type: z.enum(["uniform", "gear", "belt", "equipment", "other"]),
+        defaultPrice: z.number().int().min(0),
+        requiresSize: z.boolean(),
+        sizeOptions: z.array(z.string()).optional(),
+        description: z.string().optional(),
+        stockQuantity: z.number().int().min(0).optional(),
+        lowStockThreshold: z.number().int().min(0).optional(),
+        imageUrl: z
+          .string()
+          .max(500)
+          .refine(v => /^https?:\/\//i.test(v) || /^\/(?!\/)/.test(v))
+          .optional(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
       const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
+      if (!db)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Database not initialized",
+        });
 
-      const [item] = await db.insert(merchandiseItems).values({
-        name: input.name,
-        type: input.type,
-        defaultPrice: input.defaultPrice,
-        requiresSize: input.requiresSize ? 1 : 0,
-        sizeOptions: input.sizeOptions ? JSON.stringify(input.sizeOptions) : null,
-        description: input.description,
-        imageUrl: input.imageUrl ?? null,
-        stockQuantity: input.stockQuantity ?? null,
-        lowStockThreshold: input.lowStockThreshold ?? null,
-        isActive: 1,
-      });
-
-      return { success: true, itemId: item.insertId };
+      const [item] = await db.execute(sql`
+        INSERT INTO merchandise_items (organization_id,name,type,defaultPrice,requiresSize,sizeOptions,description,imageUrl,stockQuantity,lowStockThreshold,isActive)
+        VALUES (${ctx.access.org},${input.name},${input.type},${input.defaultPrice},${input.requiresSize ? 1 : 0},
+          ${input.sizeOptions ? JSON.stringify(input.sizeOptions) : null},${input.description ?? null},
+          ${input.imageUrl ?? null},${input.stockQuantity ?? null},${input.lowStockThreshold ?? null},1)
+      `);
+      return {
+        success: true,
+        itemId: Number((item as unknown as { insertId: number }).insertId),
+      };
     }),
 
   /**
    * Attach merchandise item to student
    */
-  attachToStudent: protectedProcedure
-    .input(z.object({
-      studentId: z.number().int(),
-      itemId: z.number().int(),
-      size: z.string().optional(),
-      pricePaid: z.number().int().min(0).default(0),
-      notes: z.string().optional(),
-    }))
-    .mutation(async ({ input }) => {
+  attachToStudent: schoolReader
+    .input(
+      z.object({
+        studentId: z.number().int(),
+        itemId: z.number().int(),
+        size: z.string().trim().max(20).optional(),
+        pricePaid: z.number().int().min(0).default(0),
+        notes: z.string().optional(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
       const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
+      if (!db)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Database not initialized",
+        });
 
       // Verify student exists
-      const [student] = await db.select().from(students).where(eq(students.id, input.studentId)).limit(1);
+      const [student] = await db
+        .select()
+        .from(students)
+        .where(
+          and(
+            eq(students.organizationId, ctx.access.org),
+            eq(students.id, input.studentId)
+          )
+        )
+        .limit(1);
       if (!student) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Student not found" });
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Student not found",
+        });
       }
 
       // Verify item exists
-      const [item] = await db.select().from(merchandiseItems).where(eq(merchandiseItems.id, input.itemId)).limit(1);
+      const [item] = await db
+        .select()
+        .from(merchandiseItems)
+        .where(
+          and(
+            owned(ctx.access.org),
+            eq(merchandiseItems.isActive, 1),
+            eq(merchandiseItems.id, input.itemId)
+          )
+        )
+        .limit(1);
       if (!item) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Merchandise item not found" });
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Merchandise item not found",
+        });
       }
 
       // Check if size is required
       if (item.requiresSize && !input.size) {
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Size is required for this item" });
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Size is required for this item",
+        });
       }
 
       const [result] = await db.insert(studentMerchandise).values({
@@ -127,14 +230,22 @@ export const merchandiseRouter = router({
   /**
    * Get pending fulfillments
    */
-  getPendingFulfillments: protectedProcedure
-    .input(z.object({
-      status: z.enum(["pending", "handed_out", "confirmed", "disputed"]).optional(),
-      programFilter: z.string().optional(),
-    }))
-    .query(async ({ input }) => {
+  getPendingFulfillments: schoolReader
+    .input(
+      z.object({
+        status: z
+          .enum(["pending", "handed_out", "confirmed", "disputed"])
+          .optional(),
+        programFilter: z.string().optional(),
+      })
+    )
+    .query(async ({ input, ctx }) => {
       const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
+      if (!db)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Database not initialized",
+        });
 
       // Build query
       let query = db
@@ -152,14 +263,18 @@ export const merchandiseRouter = router({
           fulfillmentStatus: studentMerchandise.fulfillmentStatus,
           handedOutAt: studentMerchandise.handedOutAt,
           confirmedAt: studentMerchandise.confirmedAt,
+          disputeReason: studentMerchandise.disputeReason,
           createdAt: studentMerchandise.createdAt,
         })
         .from(studentMerchandise)
         .leftJoin(students, eq(studentMerchandise.studentId, students.id))
-        .leftJoin(merchandiseItems, eq(studentMerchandise.itemId, merchandiseItems.id));
+        .leftJoin(
+          merchandiseItems,
+          eq(studentMerchandise.itemId, merchandiseItems.id)
+        );
 
       // Apply filters
-      const conditions = [];
+      const conditions = [eq(students.organizationId, ctx.access.org)];
       if (input.status) {
         conditions.push(eq(studentMerchandise.fulfillmentStatus, input.status));
       }
@@ -182,185 +297,127 @@ export const merchandiseRouter = router({
   /**
    * Mark item as handed out
    */
-  markHandedOut: protectedProcedure
-    .input(z.object({
-      id: z.number().int(),
-      handedOutBy: z.number().int(),
-      sendConfirmation: z.boolean().default(true),
-    }))
+  markHandedOut: schoolReader
+    .input(
+      z.object({
+        id: z.number().int(),
+        handedOutBy: z.number().int().optional(),
+        sendConfirmation: z.boolean().optional(),
+      })
+    )
     .mutation(async ({ input, ctx }) => {
       const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
+      if (!db)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Database not initialized",
+        });
 
-      // Get the merchandise record with student info
+      if (input.sendConfirmation)
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message:
+            "Use the current pickup queue to generate a private receipt link.",
+        });
       const [record] = await db
-        .select({
-          merchandise: studentMerchandise,
-          student: students,
-          item: merchandiseItems,
-        })
+        .select({ id: studentMerchandise.id, studentId: students.id })
         .from(studentMerchandise)
-        .leftJoin(students, eq(studentMerchandise.studentId, students.id))
-        .leftJoin(merchandiseItems, eq(studentMerchandise.itemId, merchandiseItems.id))
-        .where(eq(studentMerchandise.id, input.id))
+        .innerJoin(students, eq(studentMerchandise.studentId, students.id))
+        .where(
+          and(
+            eq(students.organizationId, ctx.access.org),
+            eq(studentMerchandise.id, input.id)
+          )
+        )
         .limit(1);
-
-      if (!record) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Merchandise record not found" });
-      }
-
-      // Generate confirmation token
+      if (!record)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Assignment not found.",
+        });
       const confirmationToken = crypto.randomBytes(32).toString("hex");
-      const confirmationTokenExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-
-      // Update status
-      await db
+      const [result] = await db
         .update(studentMerchandise)
         .set({
           fulfillmentStatus: "handed_out",
-          handedOutAt:new Date().toISOString(),
-          handedOutBy: input.handedOutBy,
+          handedOutBy: ctx.user.id,
+          handedOutAt: sql`CURRENT_TIMESTAMP`,
           confirmationToken,
-          confirmationTokenExpiry,
+          confirmationTokenExpiry: sql`DATE_ADD(CURRENT_TIMESTAMP,INTERVAL 7 DAY)`,
         })
-        .where(eq(studentMerchandise.id, input.id));
-
-      // Send confirmation request if enabled
-      if (input.sendConfirmation && record.student) {
-        const confirmationUrl = `${process.env.VITE_FRONTEND_FORGE_API_URL || "http://localhost:3000"}/confirm-receipt/${confirmationToken}`;
-        
-        const message = `Hi ${record.student.firstName}, we've handed out your ${record.item?.name || "item"}${record.merchandise.size ? ` (Size: ${record.merchandise.size})` : ""}. Please confirm receipt: ${confirmationUrl}`;
-
-        // Send SMS if phone available
-        if (record.student.phone) {
-          try {
-            await sendSMS({
-              to: record.student.phone,
-              message,
-            });
-          } catch (error) {
-            console.error("Failed to send SMS confirmation:", error);
-          }
-        }
-
-        // Send email if email available
-        if (record.student.email) {
-          try {
-            await sendEmail({
-              to: record.student.email,
-              subject: "Confirm Receipt of Merchandise",
-              text: message,
-              html: `
-                <p>Hi ${record.student.firstName},</p>
-                <p>We've handed out your <strong>${record.item?.name || "item"}</strong>${record.merchandise.size ? ` (Size: ${record.merchandise.size})` : ""}.</p>
-                <p>Please confirm receipt by clicking the link below:</p>
-                <p><a href="${confirmationUrl}">Confirm Receipt</a></p>
-                <p>This link expires in 7 days.</p>
-              `,
-            });
-          } catch (error) {
-            console.error("Failed to send email confirmation:", error);
-          }
-        }
-      }
-
-      return { success: true };
+        .where(
+          and(
+            eq(studentMerchandise.id, record.id),
+            eq(studentMerchandise.studentId, record.studentId),
+            eq(studentMerchandise.fulfillmentStatus, "pending")
+          )
+        );
+      if (result.affectedRows !== 1)
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "Assignment already updated. Refresh the queue.",
+        });
+      return { success: true, confirmationToken };
     }),
 
-  /**
-   * Confirm receipt (public endpoint for parents)
-   */
+  // A receipt link is single-use. The status and expiration checks are atomic.
   confirmReceipt: publicProcedure
-    .input(z.object({
-      token: z.string(),
-    }))
+    .input(z.object({ token: tokenInput }))
     .mutation(async ({ input }) => {
       const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
-
-      // Find record by token
-      const [record] = await db
-        .select()
-        .from(studentMerchandise)
-        .where(eq(studentMerchandise.confirmationToken, input.token))
-        .limit(1);
-
-      if (!record) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Invalid confirmation link" });
-      }
-
-      // Check if token expired
-      if (record.confirmationTokenExpiry && new Date() > new Date(record.confirmationTokenExpiry)) {
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Confirmation link has expired" });
-      }
-
-      // Update status
-      await db
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+      const [result] = await db
         .update(studentMerchandise)
         .set({
           fulfillmentStatus: "confirmed",
-          confirmedAt:new Date().toISOString(),
-          confirmationMethod: "email", // Could be detected from referrer
+          confirmedAt: sql`CURRENT_TIMESTAMP`,
+          confirmationToken: null,
+          confirmationTokenExpiry: null,
         })
-        .where(eq(studentMerchandise.id, record.id));
-
+        .where(validToken(input.token));
+      if (result.affectedRows !== 1) throw consumed();
       return { success: true };
     }),
-
-  /**
-   * Mark as disputed (public endpoint for parents)
-   */
   markDisputed: publicProcedure
-    .input(z.object({
-      token: z.string(),
-      reason: z.string(),
-    }))
+    .input(
+      z.object({
+        token: tokenInput,
+        reason: z.string().trim().min(1).max(2000),
+      })
+    )
     .mutation(async ({ input }) => {
       const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
-
-      // Find record by token
-      const [record] = await db
-        .select({
-          merchandise: studentMerchandise,
-          student: students,
-          item: merchandiseItems,
-        })
-        .from(studentMerchandise)
-        .leftJoin(students, eq(studentMerchandise.studentId, students.id))
-        .leftJoin(merchandiseItems, eq(studentMerchandise.itemId, merchandiseItems.id))
-        .where(eq(studentMerchandise.confirmationToken, input.token))
-        .limit(1);
-
-      if (!record) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Invalid confirmation link" });
-      }
-
-      // Update status
-      await db
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
+      const [result] = await db
         .update(studentMerchandise)
         .set({
           fulfillmentStatus: "disputed",
           disputeReason: input.reason,
-          disputedAt:new Date().toISOString(),
+          disputedAt: sql`CURRENT_TIMESTAMP`,
+          confirmationToken: null,
+          confirmationTokenExpiry: null,
         })
-        .where(eq(studentMerchandise.id, record.merchandise.id));
-
-      // TODO: Send notification to staff about dispute
-
+        .where(validToken(input.token));
+      if (result.affectedRows !== 1) throw consumed();
       return { success: true };
     }),
 
   /**
    * Get fulfillment history for a student
    */
-  getFulfillmentHistory: protectedProcedure
-    .input(z.object({
-      studentId: z.number().int(),
-    }))
-    .query(async ({ input }) => {
+  getFulfillmentHistory: schoolReader
+    .input(
+      z.object({
+        studentId: z.number().int(),
+      })
+    )
+    .query(async ({ input, ctx }) => {
       const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
+      if (!db)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Database not initialized",
+        });
 
       const history = await db
         .select({
@@ -379,8 +436,17 @@ export const merchandiseRouter = router({
           createdAt: studentMerchandise.createdAt,
         })
         .from(studentMerchandise)
-        .leftJoin(merchandiseItems, eq(studentMerchandise.itemId, merchandiseItems.id))
-        .where(eq(studentMerchandise.studentId, input.studentId));
+        .leftJoin(
+          merchandiseItems,
+          eq(studentMerchandise.itemId, merchandiseItems.id)
+        )
+        .innerJoin(students, eq(studentMerchandise.studentId, students.id))
+        .where(
+          and(
+            eq(students.organizationId, ctx.access.org),
+            eq(studentMerchandise.studentId, input.studentId)
+          )
+        );
 
       return history;
     }),
@@ -388,31 +454,48 @@ export const merchandiseRouter = router({
   /**
    * Get fulfillment statistics
    */
-  getStatistics: protectedProcedure.query(async () => {
+  getStatistics: schoolReader.query(async ({ ctx }) => {
     const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
+    if (!db)
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "Database not initialized",
+      });
 
-    const all = await db.select().from(studentMerchandise);
-
+    const groups = await db
+      .select({ status: studentMerchandise.fulfillmentStatus, n: count() })
+      .from(studentMerchandise)
+      .innerJoin(students, eq(students.id, studentMerchandise.studentId))
+      .where(eq(students.organizationId, ctx.access.org))
+      .groupBy(studentMerchandise.fulfillmentStatus);
+    const n = (key: string) =>
+      Number(groups.find(g => g.status === key)?.n ?? 0);
     const stats = {
-      pending: all.filter(r => r.fulfillmentStatus === "pending").length,
-      handedOut: all.filter(r => r.fulfillmentStatus === "handed_out").length,
-      confirmed: all.filter(r => r.fulfillmentStatus === "confirmed").length,
-      disputed: all.filter(r => r.fulfillmentStatus === "disputed").length,
-      total: all.length,
+      pending: n("pending"),
+      handedOut: n("handed_out"),
+      confirmed: n("confirmed"),
+      disputed: n("disputed"),
+      total: groups.reduce((t, g) => t + Number(g.n), 0),
+      canHandOut: ctx.access.role !== "read_only",
     };
-
     return stats;
   }),
 
   /**
    * Get inventory status with low stock alerts
    */
-  getInventoryStatus: protectedProcedure.query(async () => {
+  getInventoryStatus: schoolReader.query(async ({ ctx }) => {
     const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
+    if (!db)
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "Database not initialized",
+      });
 
-    const items = await db.select().from(merchandiseItems).where(eq(merchandiseItems.isActive, 1));
+    const items = await db
+      .select()
+      .from(merchandiseItems)
+      .where(and(owned(ctx.access.org), eq(merchandiseItems.isActive, 1)));
 
     return items.map(item => ({
       id: item.id,
@@ -420,7 +503,10 @@ export const merchandiseRouter = router({
       type: item.type,
       stockQuantity: item.stockQuantity,
       lowStockThreshold: item.lowStockThreshold,
-      isLowStock: item.stockQuantity !== null && item.lowStockThreshold !== null && item.stockQuantity <= item.lowStockThreshold,
+      isLowStock:
+        item.stockQuantity !== null &&
+        item.lowStockThreshold !== null &&
+        item.stockQuantity <= item.lowStockThreshold,
       isOutOfStock: item.stockQuantity !== null && item.stockQuantity === 0,
       isTracked: item.stockQuantity !== null,
     }));
@@ -429,275 +515,249 @@ export const merchandiseRouter = router({
   /**
    * Update stock quantity for an item
    */
-  updateStock: protectedProcedure
-    .input(z.object({
-      itemId: z.number().int(),
-      newQuantity: z.number().int().min(0),
-      adjustmentReason: z.enum(["received_shipment", "inventory_count", "correction", "damage_loss", "other"]).optional(),
-      notes: z.string().optional(),
-    }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
-
-      // Verify item exists
-      const [item] = await db.select().from(merchandiseItems).where(eq(merchandiseItems.id, input.itemId));
-      if (!item) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Merchandise item not found" });
-      }
-
-      // Calculate difference for audit trail
-      const oldQuantity = item.stockQuantity ?? 0;
-      const difference = input.newQuantity - oldQuantity;
-
-      // Update stock quantity
-      await db
-        .update(merchandiseItems)
-        .set({
-          stockQuantity: input.newQuantity,
-          updatedAt:new Date().toISOString(),
-        })
-        .where(eq(merchandiseItems.id, input.itemId));
-
-      // Track usage in history for analytics
-      const changeTypeMap: Record<string, "adjustment" | "received_shipment" | "inventory_count" | "damage" | "other"> = {
-        received_shipment: "received_shipment",
-        inventory_count: "inventory_count",
-        correction: "adjustment",
-        damage_loss: "damage",
-        other: "other",
-      };
-
-      await trackUsage({
-        itemId: input.itemId,
-        quantityChange: difference,
-        changeType: changeTypeMap[input.adjustmentReason || "other"],
-        quantityAfter: input.newQuantity,
-        notes: input.notes,
-      });
-
-      return { 
-        success: true, 
-        oldQuantity,
-        newQuantity: input.newQuantity,
-        difference,
-      };
-    }),
+  updateStock: schoolManager
+    .input(
+      z.object({
+        itemId: z.number().int().positive(),
+        newQuantity: z.number().int().min(0).max(2147483647),
+        previousQuantity: z.number().int().min(0).optional(),
+        adjustmentReason: z
+          .enum([
+            "received_shipment",
+            "inventory_count",
+            "correction",
+            "damage_loss",
+            "other",
+          ])
+          .optional(),
+        notes: z.string().max(4000).optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      ctx.access.db.transaction(async tx => {
+        const target = and(
+          owned(ctx.access.org),
+          eq(merchandiseItems.isActive, 1),
+          eq(merchandiseItems.id, input.itemId)
+        );
+        const [item] = await tx
+          .select({ stock: merchandiseItems.stockQuantity })
+          .from(merchandiseItems)
+          .where(target)
+          .for("update");
+        if (!item)
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Item not found.",
+          });
+        const oldQuantity = item.stock ?? 0;
+        if (
+          input.previousQuantity !== undefined &&
+          input.previousQuantity !== oldQuantity
+        )
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "Stock changed. Refresh the list and retry.",
+          });
+        const difference = input.newQuantity - oldQuantity;
+        const reasons = {
+          received_shipment: "received_shipment",
+          inventory_count: "inventory_count",
+          correction: "adjustment",
+          damage_loss: "damage",
+          other: "other",
+        } as const;
+        await tx
+          .update(merchandiseItems)
+          .set({
+            stockQuantity: input.newQuantity,
+            updatedAt: sql`CURRENT_TIMESTAMP`,
+          })
+          .where(target);
+        await tx.insert(stockUsageHistory).values({
+          itemId: input.itemId,
+          quantityChange: difference,
+          quantityAfter: input.newQuantity,
+          changeType: reasons[input.adjustmentReason ?? "other"],
+          notes: input.notes,
+          changedBy: ctx.user.id,
+        });
+        return {
+          success: true,
+          oldQuantity,
+          newQuantity: input.newQuantity,
+          difference,
+        };
+      })
+    ),
 
   /**
    * Bulk assign merchandise to students by program and/or belt level
    */
-  bulkAssignToStudents: protectedProcedure
-    .input(z.object({
-      itemId: z.number(),
-      program: z.string().optional(),
-      beltRank: z.string().optional(),
-      sizeMappings: z.array(z.object({
-        studentId: z.number(),
-        size: z.string().optional(),
-      })),
-      pricePaid: z.number().int().min(0).optional(),
-      notes: z.string().optional(),
-    }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
-
-      // Verify item exists
-      const [item] = await db.select().from(merchandiseItems).where(eq(merchandiseItems.id, input.itemId));
-      if (!item) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Merchandise item not found" });
-      }
-
-      const successfulAssignments: number[] = [];
-      const failedAssignments: Array<{ studentId: number; error: string }> = [];
-
-      // Process each size mapping
-      for (const mapping of input.sizeMappings) {
-        try {
-          // Verify student exists
-          const [student] = await db.select().from(students).where(eq(students.id, mapping.studentId));
-          if (!student) {
-            failedAssignments.push({ studentId: mapping.studentId, error: "Student not found" });
+  bulkAssignToStudents: schoolReader
+    .input(
+      z.object({
+        itemId: z.number(),
+        program: z.string().optional(),
+        beltRank: z.string().optional(),
+        sizeMappings: z
+          .array(
+            z.object({
+              studentId: z.number(),
+              size: z.string().trim().max(20).optional(),
+            })
+          )
+          .min(1)
+          .max(1000),
+        pricePaid: z.number().int().min(0).optional(),
+        notes: z.string().optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      ctx.access.db.transaction(async tx => {
+        const { org } = ctx.access;
+        const [item] = await tx
+          .select()
+          .from(merchandiseItems)
+          .where(
+            and(
+              owned(org),
+              eq(merchandiseItems.isActive, 1),
+              eq(merchandiseItems.id, input.itemId)
+            )
+          )
+          .for("update");
+        if (!item)
+          throw new TRPCError({
+            code: "NOT_FOUND",
+            message: "Item not found.",
+          });
+        const ids = input.sizeMappings.map(m => m.studentId);
+        const valid = await tx
+          .select({ id: students.id })
+          .from(students)
+          .where(
+            and(
+              eq(students.organizationId, org),
+              inArray(students.id, ids),
+              input.program ? eq(students.program, input.program) : undefined,
+              input.beltRank ? eq(students.beltRank, input.beltRank) : undefined
+            )
+          );
+        const existing = await tx
+          .select({ id: students.id })
+          .from(studentMerchandise)
+          .innerJoin(students, eq(students.id, studentMerchandise.studentId))
+          .where(
+            and(
+              eq(students.organizationId, org),
+              inArray(students.id, ids),
+              eq(studentMerchandise.itemId, item.id)
+            )
+          );
+        const eligible = new Set(valid.map(r => r.id)),
+          seen = new Set(existing.map(r => r.id));
+        const failedAssignments: Array<{ studentId: number; error: string }> =
+          [];
+        const rows: Array<typeof studentMerchandise.$inferInsert> = [];
+        for (const { studentId, size } of input.sizeMappings) {
+          if (!eligible.has(studentId)) {
+            failedAssignments.push({
+              studentId,
+              error: "Student not in the selected group.",
+            });
             continue;
           }
-
-          // Check if size is required
-          if (item.requiresSize && !mapping.size) {
-            failedAssignments.push({ studentId: mapping.studentId, error: "Size is required for this item" });
+          if (seen.has(studentId)) {
+            failedAssignments.push({ studentId, error: "Already assigned." });
             continue;
           }
-
-          // Check if already assigned
-          const existing = await db.select()
-            .from(studentMerchandise)
-            .where(
-              and(
-                eq(studentMerchandise.studentId, mapping.studentId),
-                eq(studentMerchandise.itemId, input.itemId)
-              )
-            );
-
-          if (existing.length > 0) {
-            failedAssignments.push({ studentId: mapping.studentId, error: "Item already assigned to this student" });
+          if (item.requiresSize && !size) {
+            failedAssignments.push({ studentId, error: "Size required." });
             continue;
           }
-
-          // Create assignment
-          await db.insert(studentMerchandise).values({
-            studentId: mapping.studentId,
-            itemId: input.itemId,
-            size: mapping.size || null,
-            pricePaid: input.pricePaid || item.defaultPrice,
+          seen.add(studentId);
+          rows.push({
+            studentId,
+            itemId: item.id,
+            pricePaid: input.pricePaid ?? item.defaultPrice,
+            size: size || null,
             fulfillmentStatus: "pending",
             notes: input.notes || null,
-            confirmationToken: crypto.randomBytes(32).toString("hex"),
-          });
-
-          successfulAssignments.push(mapping.studentId);
-        } catch (error) {
-          failedAssignments.push({
-            studentId: mapping.studentId,
-            error: error instanceof Error ? error.message : "Unknown error",
           });
         }
-      }
-
-      return {
-        success: true,
-        successCount: successfulAssignments.length,
-        failedCount: failedAssignments.length,
-        successfulAssignments,
-        failedAssignments,
-      };
-    }),
+        if (rows.length) await tx.insert(studentMerchandise).values(rows);
+        return {
+          success: true,
+          successCount: rows.length,
+          failedCount: failedAssignments.length,
+          successfulAssignments: rows.map(r => r.studentId),
+          failedAssignments,
+        };
+      })
+    ),
 
   /**
    * Get active stock alerts (unresolved)
    */
-  getActiveAlerts: protectedProcedure.query(async () => {
-    return getActiveAlerts();
+  getActiveAlerts: schoolReader.query(async ({ ctx }) => {
+    return getActiveAlerts(ctx.access.org);
   }),
 
   /**
    * Get stock alert history (all alerts)
    */
-  getAlertHistory: protectedProcedure
-    .input(z.object({
-      limit: z.number().int().min(1).max(100).optional().default(50),
-    }))
-    .query(async ({ input }) => {
-      return getAlertHistory(input.limit);
+  getAlertHistory: schoolReader
+    .input(
+      z.object({
+        limit: z.number().int().min(1).max(100).optional().default(50),
+      })
+    )
+    .query(async ({ input, ctx }) => {
+      return getAlertHistory(ctx.access.org, input.limit);
     }),
 
   /**
    * Resolve a stock alert
    */
-  resolveAlert: protectedProcedure
-    .input(z.object({
-      alertId: z.number(),
-      notes: z.string().optional(),
-    }))
+  resolveAlert: schoolManager
+    .input(
+      z.object({
+        alertId: z.number(),
+        notes: z.string().optional(),
+      })
+    )
     .mutation(async ({ input, ctx }) => {
+      const [alert] = await ctx.access.db
+        .select({ itemId: stockAlerts.itemId })
+        .from(stockAlerts)
+        .where(eq(stockAlerts.id, input.alertId))
+        .limit(1);
+      if (!alert) throw new TRPCError({ code: "NOT_FOUND" });
+      await checkOwner(ctx.access.org, alert.itemId);
       return resolveAlert(input.alertId, ctx.user.id, input.notes);
     }),
 
-  /**
-   * Get alert settings
-   */
-  getAlertSettings: protectedProcedure.query(async () => {
-    const db = await getDb();
-    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
-
-    const [settings] = await db.select().from(alertSettings).limit(1);
-    
-    if (!settings) {
-      // Return default settings if none exist
-      return {
-        id: 0,
-        isEnabled: 1,
-        notifyEmail: 1,
-        notifySMS: 0,
-        checkIntervalMinutes: 360,
-        recipientEmails: null,
-        recipientPhones: null,
-        alertCooldownHours: 24,
-        createdAt:new Date().toISOString(),
-        updatedAt:new Date().toISOString(),
-      };
-    }
-
-    return settings;
-  }),
-
-  /**
-   * Update alert settings
-   */
-  updateAlertSettings: protectedProcedure
-    .input(z.object({
-      isEnabled: z.number().int().min(0).max(1).optional(),
-      notifyEmail: z.number().int().min(0).max(1).optional(),
-      notifySMS: z.number().int().min(0).max(1).optional(),
-      checkIntervalMinutes: z.number().int().min(60).max(1440).optional(),
-      recipientEmails: z.string().optional(),
-      recipientPhones: z.string().optional(),
-      alertCooldownHours: z.number().int().min(1).max(168).optional(),
-    }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
-
-      // Check if settings exist
-      const [existing] = await db.select().from(alertSettings).limit(1);
-
-      if (existing) {
-        // Update existing settings
-        await db.update(alertSettings)
-          .set({
-            ...input,
-            updatedAt:new Date().toISOString(),
-          })
-          .where(eq(alertSettings.id, existing.id));
-      } else {
-        // Create new settings
-        await db.insert(alertSettings).values({
-          isEnabled: input.isEnabled ?? 1,
-          notifyEmail: input.notifyEmail ?? 1,
-          notifySMS: input.notifySMS ?? 0,
-          checkIntervalMinutes: input.checkIntervalMinutes ?? 360,
-          recipientEmails: input.recipientEmails ?? null,
-          recipientPhones: input.recipientPhones ?? null,
-          alertCooldownHours: input.alertCooldownHours ?? 24,
-        });
-      }
-
-      return { success: true };
-    }),
-
-  /**
-   * Manually trigger stock alert check (for testing)
-   */
-  triggerStockAlertCheck: protectedProcedure.mutation(async () => {
-    const result = await triggerStockAlertProcessing();
-    return result;
-  }),
-
+  // Global notification settings have no school owner. Do not publish them.
   /**
    * Get reorder suggestions (items below reorder point)
    */
-  getReorderSuggestions: protectedProcedure.query(async () => {
-    const suggestions = await getReorderSuggestions();
+  getReorderSuggestions: schoolReader.query(async ({ ctx }) => {
+    const suggestions = await getReorderSuggestions(ctx.access.org);
     return suggestions;
   }),
 
   /**
    * Update reorder analytics for a specific item
    */
-  updateReorderAnalytics: protectedProcedure
-    .input(z.object({
-      itemId: z.number().int(),
-    }))
-    .mutation(async ({ input }) => {
+  updateReorderAnalytics: schoolManager
+    .input(
+      z.object({
+        itemId: z.number().int(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      await checkOwner(ctx.access.org, input.itemId);
       const result = await updateReorderAnalytics(input.itemId);
       return result;
     }),
@@ -705,20 +765,23 @@ export const merchandiseRouter = router({
   /**
    * Recalculate reorder points for all items
    */
-  recalculateAllReorderPoints: protectedProcedure.mutation(async () => {
-    const results = await recalculateAllReorderPoints();
+  recalculateAllReorderPoints: schoolManager.mutation(async ({ ctx }) => {
+    const results = await recalculateAllReorderPoints(ctx.access.org);
     return { success: true, itemsUpdated: results.length, results };
   }),
 
   /**
    * Get usage history for an item
    */
-  getUsageHistory: protectedProcedure
-    .input(z.object({
-      itemId: z.number().int(),
-      days: z.number().int().min(1).max(365).optional(),
-    }))
-    .query(async ({ input }) => {
+  getUsageHistory: schoolReader
+    .input(
+      z.object({
+        itemId: z.number().int(),
+        days: z.number().int().min(1).max(365).optional(),
+      })
+    )
+    .query(async ({ input, ctx }) => {
+      await checkOwner(ctx.access.org, input.itemId);
       const history = await getUsageHistory(input.itemId, input.days);
       return history;
     }),
@@ -726,12 +789,15 @@ export const merchandiseRouter = router({
   /**
    * Get consumption velocity for an item
    */
-  getConsumptionVelocity: protectedProcedure
-    .input(z.object({
-      itemId: z.number().int(),
-      days: z.number().int().optional(),
-    }))
-    .query(async ({ input }) => {
+  getConsumptionVelocity: schoolReader
+    .input(
+      z.object({
+        itemId: z.number().int(),
+        days: z.number().int().optional(),
+      })
+    )
+    .query(async ({ input, ctx }) => {
+      await checkOwner(ctx.access.org, input.itemId);
       const velocity30 = await calculateConsumptionVelocity(input.itemId, 30);
       const velocity60 = await calculateConsumptionVelocity(input.itemId, 60);
       const velocity90 = await calculateConsumptionVelocity(input.itemId, 90);
@@ -745,30 +811,44 @@ export const merchandiseRouter = router({
   /**
    * Update reorder settings for an item (lead time, safety stock multiplier)
    */
-  updateReorderSettings: protectedProcedure
-    .input(z.object({
-      itemId: z.number().int(),
-      leadTimeDays: z.number().int().min(1).max(90).optional(),
-      safetyStockMultiplier: z.number().min(1).max(5).optional(),
-    }))
-    .mutation(async ({ input }) => {
+  updateReorderSettings: schoolManager
+    .input(
+      z.object({
+        itemId: z.number().int(),
+        leadTimeDays: z.number().int().min(1).max(90).optional(),
+        safetyStockMultiplier: z.number().min(1).max(5).optional(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
       const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not initialized" });
+      if (!db)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Database not initialized",
+        });
 
       const updateData: any = {};
       if (input.leadTimeDays !== undefined) {
         updateData.leadTimeDays = input.leadTimeDays;
       }
       if (input.safetyStockMultiplier !== undefined) {
-        updateData.safetyStockMultiplier = input.safetyStockMultiplier.toString();
+        updateData.safetyStockMultiplier =
+          input.safetyStockMultiplier.toString();
       }
 
       await db
         .update(merchandiseItems)
         .set(updateData)
-        .where(eq(merchandiseItems.id, input.itemId));
+        .where(
+          and(
+            owned(ctx.access.org),
+            eq(merchandiseItems.isActive, 1),
+            eq(merchandiseItems.id, input.itemId)
+          )
+        );
 
       // Recalculate reorder point with new settings
+      await checkOwner(ctx.access.org, input.itemId);
       const result = await updateReorderAnalytics(input.itemId);
 
       return { success: true, ...result };

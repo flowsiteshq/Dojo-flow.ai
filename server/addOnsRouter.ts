@@ -1,12 +1,13 @@
 import { z } from "zod";
-import { publicProcedure, protectedProcedure, router } from "./_core/trpc.js";
+import { router } from "./_core/trpc.js";
+import { platformCatalogProcedure } from "./commerceAccess";
 import { getDb } from "./db.js";
 import { addOns } from "../drizzle/schema.js";
 import { eq } from "drizzle-orm";
 
 export const addOnsRouter = router({
   // Get all add-ons
-  getAll: publicProcedure.query(async () => {
+  getAll: platformCatalogProcedure.query(async () => {
     const db = await getDb();
     if (!db) throw new Error("Database not available");
     
@@ -20,7 +21,7 @@ export const addOnsRouter = router({
   }),
   
   // Get single add-on by ID
-  getById: publicProcedure
+  getById: platformCatalogProcedure
     .input(z.object({ id: z.number() }))
     .query(async ({ input }) => {
       const db = await getDb();
@@ -36,7 +37,7 @@ export const addOnsRouter = router({
     }),
   
   // Create new add-on
-  create: protectedProcedure
+  create: platformCatalogProcedure
     .input(z.object({
       name: z.string(),
       description: z.string().optional(),
@@ -62,7 +63,7 @@ export const addOnsRouter = router({
     }),
   
   // Update add-on
-  update: protectedProcedure
+  update: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().optional(),
@@ -95,7 +96,7 @@ export const addOnsRouter = router({
     }),
   
   // Delete (soft delete) add-on
-  delete: protectedProcedure
+  delete: platformCatalogProcedure
     .input(z.object({ id: z.number() }))
     .mutation(async ({ input }) => {
       const db = await getDb();

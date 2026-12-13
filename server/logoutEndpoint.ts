@@ -10,7 +10,9 @@ export function registerLogoutEndpoint(app: Express) {
   app.post("/api/auth/logout", (req: Request, res: Response) => {
     try {
       const cookieOptions = getSessionCookieOptions(req);
-      res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+      res.clearCookie(COOKIE_NAME, cookieOptions);
+      res.clearCookie("session", cookieOptions);
+      req.session?.destroy?.(() => {});
       
       res.json({ success: true, message: "Logged out successfully" });
     } catch (error) {

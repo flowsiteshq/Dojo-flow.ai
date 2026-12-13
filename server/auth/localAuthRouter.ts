@@ -1,368 +1,278 @@
-import { Router } from "express";
-import { getDb } from "../db";
-import { users } from "../../drizzle/schema";
-import { eq } from "drizzle-orm";
+import { Router, type Request, type Response } from "express";
+import { and, eq, gt, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
-import crypto from "crypto";
-import { sdk } from "../_core/sdk";
-import { COOKIE_NAME } from "@shared/const";
-import { getSessionCookieOptions } from "../_core/cookies";
+import crypto from "node:crypto";
+import { z } from "zod";
+import { users } from "../../drizzle/schema";
+import { getDb } from "../db";
+import {
+  issueSession,
+  digest,
+  limited,
+  loginBlocked,
+  type Database,
+  type Account,
+} from "./localSession";
 
 const router = Router();
+const emailSchema = z.string().trim().max(320).email().toLowerCase();
+// bcrypt truncates past 72 bytes. Don't silently truncate new passwords.
+// Existing passwords are still checked with their original login rules.
+const credentials = z.object({
+  email: emailSchema,
+  password: z.string().min(1).max(4096),
+});
+const registration = credentials.extend({
+  name: z.string().trim().min(1).max(128).optional(),
+});
+const passwordSchema = z
+  .string()
+  .min(8)
+  .max(72)
+  .refine(value => Buffer.byteLength(value, "utf8") <= 72);
+const passwordError = "Use at least 8 characters and no more than 72 bytes.";
+const invalidToken =
+  "This link is invalid or expired. Request another reset link.";
+const requestReceived = {
+  success: true,
+  message:
+    "If your account uses email sign-in, check your inbox for a password reset link.",
+};
 
-/**
- * Helper function to set JWT session cookie for local auth users
- * This ensures compatibility with the tRPC authentication system
- */
-async function setSessionCookie(user: any, req: any, res: any) {
-  const db = await getDb();
-  
-  // Generate a unique openId if user doesn't have one (for local auth users)
-  let openId = user.openId;
-  if (!openId) {
-    openId = `local_${user.id}_${crypto.randomBytes(8).toString("hex")}`;
-    // Update user with openId
-    if (db) {
-      await db
-        .update(users)
-        .set({ openId })
-        .where(eq(users.id, user.id));
-    }
-  }
-
-  // Create JWT session token using SDK
-  const sessionToken = await sdk.createSessionToken(openId, {
-    name: user.name || user.email?.split("@")[0] || "User",
-  });
-
-  // Set the session cookie
-  const cookieOptions = getSessionCookieOptions(req);
-  res.cookie(COOKIE_NAME, sessionToken, {
-    ...cookieOptions,
-    maxAge: 365 * 24 * 60 * 60 * 1000, // 1 year
-  });
-  
-  // Get user's organization for multi-tenancy support
-  let currentOrganizationId: number | null = null;
-  if (db) {
-    const { organizationUsers } = await import("../../drizzle/schema");
-    const orgMemberships = await db
-      .select({ organizationId: organizationUsers.organizationId })
-      .from(organizationUsers)
-      .where(eq(organizationUsers.userId, user.id))
-      .limit(1);
-    if (orgMemberships.length > 0) {
-      currentOrganizationId = orgMemberships[0].organizationId;
-    }
-  }
-  
-  // Set session cookie with organization context (for REST API endpoints)
-  const sessionData = {
-    userId: user.id,
-    email: user.email,
-    name: user.name,
-    role: user.role,
-    currentOrganizationId,
-  };
-  res.cookie("session", JSON.stringify(sessionData), {
-    ...cookieOptions,
-    maxAge: 365 * 24 * 60 * 60 * 1000, // 1 year
-  });
+function unavailable(res: Response) {
+  return res
+    .status(503)
+    .json({ error: "Temporarily unavailable. Try again later." });
 }
 
-/**
- * Register new user with email and password
- */
+function tooMany(res: Response) {
+  return res
+    .status(429)
+    .json({ error: "Too many attempts. Try again in 15 minutes." });
+}
+
+// Never trust the caller-supplied Host or forwarded headers for a recovery link.
+function resetOrigin() {
+  const configured =
+    process.env.APP_URL ||
+    process.env.VITE_APP_URL ||
+    process.env.VITE_FRONTEND_URL ||
+    (process.env.RAILWAY_PUBLIC_DOMAIN &&
+      "https://" + process.env.RAILWAY_PUBLIC_DOMAIN);
+  if (!configured) return null;
+  try {
+    const url = new URL(configured);
+    return url.protocol === "https:" && !url.username && !url.password
+      ? url.origin
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function signIn(
+  db: Database,
+  user: Account,
+  req: Request,
+  res: Response
+) {
+  const { openId, organizationCount } = await issueSession(db, user, req, res);
+  const { id, email, name, role } = user;
+  const finish = () =>
+    res.json({
+      success: true,
+      user: { id, email, role },
+      organizationCount,
+    });
+  // Passport serializes only the ID. Never attach hashes or recovery data to this login.
+  if (typeof req.login === "function") {
+    req.login({ id, email, name, role, openId }, (err: unknown) => {
+      if (err)
+        console.warn(
+          "[Auth] Passport session unavailable; signed cookie issued."
+        );
+      finish();
+    });
+    return;
+  }
+  finish();
+}
+
 router.post("/register", async (req, res) => {
+  const parsed = registration.safeParse(req.body);
+  if (!parsed.success)
+    return res.status(400).json({ error: "Enter a valid email and password." });
+  const { email, password } = parsed.data;
+  if (!passwordSchema.safeParse(password).success)
+    return res.status(400).json({ error: passwordError });
+  if (limited("register", req.ip || "", 15)) return tooMany(res);
   try {
-    const { email, password } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({ error: "Email and password are required" });
-    }
-
-    if (password.length < 6) {
-      return res.status(400).json({ error: "Password must be at least 6 characters" });
-    }
-
     const db = await getDb();
-    if (!db) {
-      return res.status(500).json({ error: "Database not available" });
-    }
-
-    // Check if user already exists
-    const existingUser = await db
-      .select()
+    if (!db) return unavailable(res);
+    const [existing] = await db
+      .select({ id: users.id })
       .from(users)
       .where(eq(users.email, email))
       .limit(1);
-
-    if (existingUser.length > 0) {
-      return res.status(400).json({ error: "Email already registered" });
-    }
-
-    // Hash password
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    // Generate openId for new user
-    const openId = `local_${Date.now()}_${crypto.randomBytes(8).toString("hex")}`;
-
-    // Create new user with openId
-    await db
-      .insert(users)
-      .values({
-        email,
-        password: hashedPassword,
-        name: email.split("@")[0], // Use email prefix as default name
-        provider: "local",
-        role: "owner", // Default role
-        openId,
-      });
-
-    // Fetch the newly created user
-    const newUserResult = await db
-      .select()
-      .from(users)
-      .where(eq(users.email, email))
-      .limit(1);
-
-    if (newUserResult.length === 0) {
-      return res.status(500).json({ error: "Failed to create user" });
-    }
-
-    const newUser = newUserResult[0];
-
-    // Set JWT session cookie for tRPC compatibility
-    await setSessionCookie(newUser, req, res);
-
-    // Also set passport session for backward compatibility
-    req.login(newUser, (err: any) => {
-      if (err) {
-        console.error("Passport login error after registration:", err);
-        // Still return success since JWT cookie is set
-      }
-      res.json({ success: true, user: { id: newUser.id, email: newUser.email } });
+    if (existing)
+      return res
+        .status(409)
+        .json({
+          error: "Email already registered. Sign in or reset your password.",
+        });
+    const account = {
+      email,
+      name: parsed.data.name || email.split("@")[0],
+      role: "owner" as const,
+      openId: "local_" + crypto.randomBytes(16).toString("hex"),
+    };
+    const [result] = await db.insert(users).values({
+      ...account,
+      password: await bcrypt.hash(password, 10),
+      provider: "local",
+      loginMethod: "password",
     });
-  } catch (error) {
-    console.error("Registration error:", error);
-    res.status(500).json({ error: "Registration failed" });
+    if (!result.insertId) return unavailable(res);
+    await signIn(db, { id: result.insertId, ...account }, req, res);
+  } catch {
+    console.error("[Auth] Could not complete registration.");
+    return unavailable(res);
   }
 });
 
-/**
- * Login with email and password
- */
 router.post("/login", async (req, res) => {
+  const parsed = credentials.safeParse(req.body);
+  if (!parsed.success)
+    return res.status(400).json({ error: "Enter a valid email and password." });
+  const { email, password } = parsed.data;
+  if (loginBlocked(req, email)) return tooMany(res);
   try {
-    const { email, password } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({ error: "Email and password are required" });
-    }
-
     const db = await getDb();
-    if (!db) {
-      return res.status(500).json({ error: "Database not available" });
-    }
-
-    // Find user by email
-    const userResult = await db
+    if (!db) return unavailable(res);
+    const [user] = await db
       .select()
       .from(users)
       .where(eq(users.email, email))
       .limit(1);
-
-    if (userResult.length === 0) {
-      return res.status(401).json({ error: "Invalid email or password" });
+    if (!user?.password || !(await bcrypt.compare(password, user.password))) {
+      return res.status(401).json({ error: "Invalid email or password." });
     }
-
-    const user = userResult[0];
-
-    // Check if user has a password (local auth)
-    if (!user.password) {
-      return res.status(401).json({ error: "This account uses social login. Please sign in with Google." });
-    }
-
-    // Verify password
-    const isValidPassword = await bcrypt.compare(password, user.password);
-    if (!isValidPassword) {
-      return res.status(401).json({ error: "Invalid email or password" });
-    }
-
-    // Set JWT session cookie for tRPC compatibility
-    await setSessionCookie(user, req, res);
-
-    // Also set passport session for backward compatibility
-    req.login(user, (err: any) => {
-      if (err) {
-        console.error("Passport login error:", err);
-        // Still return success since JWT cookie is set
-      }
-      res.json({ success: true, user: { id: user.id, email: user.email } });
-    });
-  } catch (error) {
-    console.error("Login error:", error);
-    res.status(500).json({ error: "Login failed" });
+    await signIn(db, user, req, res);
+  } catch {
+    console.error("[Auth] Could not complete sign-in.");
+    return unavailable(res);
   }
 });
 
-/**
- * Request password reset
- */
 router.post("/forgot-password", async (req, res) => {
+  const parsed = emailSchema.safeParse(req.body?.email);
+  if (!parsed.success)
+    return res.status(400).json({ error: "Enter a valid email." });
+  if (limited("recovery", req.ip || "", 15)) return tooMany(res);
+  const origin = resetOrigin();
+  const key = process.env.SENDGRID_API_KEY;
+  const from = process.env.SENDGRID_FROM_EMAIL || "noreply@dojoflow.com";
+  if (!origin || !key) {
+    return res
+      .status(503)
+      .json({
+        error:
+          "Online password recovery is unavailable. Please contact support.",
+      });
+  }
   try {
-    const { email } = req.body;
-
-    if (!email) {
-      return res.status(400).json({ error: "Email is required" });
-    }
-
     const db = await getDb();
-    if (!db) {
-      return res.status(500).json({ error: "Database not available" });
-    }
-
-    // Find user by email
-    const userResult = await db
-      .select()
+    if (!db) return unavailable(res);
+    const email = parsed.data;
+    if (limited("mail", email, 3)) return res.json(requestReceived);
+    const [user] = await db
+      .select({
+        id: users.id,
+        password: users.password,
+        role: users.role,
+        loginMethod: users.loginMethod,
+      })
       .from(users)
       .where(eq(users.email, email))
       .limit(1);
+    // The old owner form allowed email-code sign-in without a password.
+    // Verify via the same mailbox before letting those owners set one. Never
+    // convert a social-only account through the local recovery endpoint.
+    const legacyOwner = user?.role === "owner" && user.loginMethod === "otp";
+    if (!user || (!user.password && !legacyOwner))
+      return res.json(requestReceived);
 
-    if (userResult.length === 0) {
-      // Don't reveal if email exists or not for security
-      return res.json({ success: true, message: "If an account exists with this email, a password reset link has been sent." });
-    }
-
-    const user = userResult[0];
-
-    // Check if user uses local auth
-    if (!user.password) {
-      return res.json({ success: true, message: "If an account exists with this email, a password reset link has been sent." });
-    }
-
-    // Generate reset token
-    const resetToken = crypto.randomBytes(32).toString("hex");
-    const resetTokenExpiry = new Date(Date.now() + 3600000); // 1 hour from now
-
-    // Save reset token to database
+    const token = crypto.randomBytes(32).toString("hex");
     await db
       .update(users)
       .set({
-        resetToken,
-        resetTokenExpiry,
+        resetToken: digest(token),
+        resetTokenExpiry: sql`DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 1 HOUR)`,
       })
       .where(eq(users.id, user.id));
 
-    // Send reset email
-    const sendEmail = async () => {
-      console.log("[Password Reset] Preparing to send email to:", email);
-      const sgMail = require("@sendgrid/mail");
-      sgMail.setApiKey(process.env.SENDGRID_API_KEY);
-
-      const resetUrl = `${req.protocol}://${req.get("host")}/reset-password?token=${resetToken}`;
-      console.log("[Password Reset] Reset URL:", resetUrl);
-
-      const msg = {
+    // Provider failures cannot disclose whether the account exists.
+    try {
+      const { default: mail } = await import("@sendgrid/mail");
+      mail.setApiKey(key);
+      await mail.send({
         to: email,
-        from: process.env.SENDGRID_FROM_EMAIL || "noreply@dojoflow.com",
-        subject: "Password Reset Request - DojoFlow",
-        html: `
-          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-            <h2 style="color: #dc2626;">Password Reset Request</h2>
-            <p>You requested to reset your password for your DojoFlow account.</p>
-            <p>Click the button below to reset your password:</p>
-            <a href="${resetUrl}" style="display: inline-block; padding: 12px 24px; background-color: #dc2626; color: white; text-decoration: none; border-radius: 6px; margin: 20px 0;">Reset Password</a>
-            <p>Or copy and paste this link into your browser:</p>
-            <p style="color: #666; word-break: break-all;">${resetUrl}</p>
-            <p style="color: #666; font-size: 14px; margin-top: 30px;">This link will expire in 1 hour.</p>
-            <p style="color: #666; font-size: 14px;">If you didn't request this, please ignore this email.</p>
-          </div>
-        `,
-      };
-
-      await sgMail.send(msg);
-    };
-
-    // Send email
-    console.log("[Password Reset] SENDGRID_API_KEY present:", !!process.env.SENDGRID_API_KEY);
-    console.log("[Password Reset] SENDGRID_FROM_EMAIL:", process.env.SENDGRID_FROM_EMAIL);
-    
-    if (process.env.SENDGRID_API_KEY) {
-      try {
-        console.log("[Password Reset] Attempting to send email...");
-        await sendEmail();
-        console.log(`[Password Reset] ✅ Email sent successfully to ${email}`);
-      } catch (err) {
-        console.error("[Password Reset] ❌ Failed to send email:", err);
-        // Still return success to not reveal if email exists
-      }
-    } else {
-      console.log("[Password Reset] ⚠️ SendGrid not configured. Reset link:", `${req.protocol}://${req.get("host")}/reset-password?token=${resetToken}`);
+        from,
+        subject: "Reset your DojoFlow password",
+        text:
+          "Use this link within one hour to choose a new password:\n\n" +
+          origin +
+          "/reset-password?token=" +
+          token +
+          "\n\nIf you didn't request this change, ignore this email.",
+        trackingSettings: {
+          clickTracking: { enable: false, enableText: false },
+          openTracking: { enable: false },
+        },
+      });
+    } catch {
+      console.error("[Auth] Recovery email delivery failed.");
     }
-
-    res.json({ success: true, message: "If an account exists with this email, a password reset link has been sent." });
-  } catch (error) {
-    console.error("Forgot password error:", error);
-    res.status(500).json({ error: "Failed to process password reset request" });
+    return res.json(requestReceived);
+  } catch {
+    console.error("[Auth] Could not process recovery request.");
+    return unavailable(res);
   }
 });
 
-/**
- * Reset password with token
- */
 router.post("/reset-password", async (req, res) => {
+  const token = z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .safeParse(req.body?.token);
+  if (!token.success) return res.status(400).json({ error: invalidToken });
+  const password = passwordSchema.safeParse(req.body?.newPassword);
+  if (!password.success) return res.status(400).json({ error: passwordError });
+  if (limited("reset", req.ip || "", 15)) return tooMany(res);
   try {
-    const { token, newPassword } = req.body;
-
-    if (!token || !newPassword) {
-      return res.status(400).json({ error: "Token and new password are required" });
-    }
-
-    if (newPassword.length < 6) {
-      return res.status(400).json({ error: "Password must be at least 6 characters" });
-    }
-
     const db = await getDb();
-    if (!db) {
-      return res.status(500).json({ error: "Database not available" });
-    }
-
-    // Find user by reset token
-    const userResult = await db
-      .select()
-      .from(users)
-      .where(eq(users.resetToken, token))
-      .limit(1);
-
-    if (userResult.length === 0) {
-      return res.status(400).json({ error: "Invalid or expired reset token" });
-    }
-
-    const user = userResult[0];
-
-    // Check if token is expired
-    if (!user.resetTokenExpiry || new Date() > user.resetTokenExpiry) {
-      return res.status(400).json({ error: "Invalid or expired reset token" });
-    }
-
-    // Hash new password
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
-
-    // Update password and clear reset token
-    await db
+    if (!db) return unavailable(res);
+    // Match, expire and consume in a single update, including concurrent reset requests.
+    const [result] = await db
       .update(users)
       .set({
-        password: hashedPassword,
+        password: await bcrypt.hash(password.data, 10),
+        loginMethod: sql`CASE WHEN ${users.loginMethod} = 'otp' THEN 'password' ELSE ${users.loginMethod} END`,
         resetToken: null,
         resetTokenExpiry: null,
       })
-      .where(eq(users.id, user.id));
-
-    res.json({ success: true, message: "Password has been reset successfully" });
-  } catch (error) {
-    console.error("Reset password error:", error);
-    res.status(500).json({ error: "Failed to reset password" });
+      .where(
+        and(
+          eq(users.resetToken, digest(token.data)),
+          gt(users.resetTokenExpiry, sql`CURRENT_TIMESTAMP`)
+        )
+      );
+    if (!result.affectedRows)
+      return res.status(400).json({ error: invalidToken });
+    return res.json({ success: true });
+  } catch {
+    console.error("[Auth] Could not complete password reset.");
+    return unavailable(res);
   }
 });
 

@@ -27,6 +27,7 @@ const webhookSecret = process.env.STRIPE_LIVE_WEBHOOK_SECRET || process.env.STRI
 export async function handleStripeWebhook(req: Request, res: Response) {
   const sig = req.headers['stripe-signature'];
 
+  if (!webhookSecret) return res.status(503).send("Webhook unavailable");
   if (!sig) {
     console.error('[Stripe Webhook] Missing stripe-signature header');
     return res.status(400).send('Missing signature');
@@ -43,7 +44,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
     );
   } catch (err: any) {
     console.error('[Stripe Webhook] Signature verification failed:', err.message);
-    return res.status(400).send(`Webhook Error: ${err.message}`);
+    return res.status(400).send("Invalid webhook signature");
   }
 
   console.log('[Stripe Webhook] Received event:', event.type);
@@ -94,9 +95,10 @@ export async function handleStripeWebhook(req: Request, res: Response) {
 
       case 'invoice.payment_succeeded':
         const invoice = event.data.object as Stripe.Invoice;
-        if (invoice.subscription) {
+        const renewal = invoice.parent?.subscription_details?.subscription || (invoice as Stripe.Invoice & {subscription?:string}).subscription;
+        if (invoice.billing_reason==="subscription_cycle" && typeof renewal==="string") {
           // Fetch full subscription object
-          const subscription = await stripe.subscriptions.retrieve(invoice.subscription as string);
+          const subscription = await stripe.subscriptions.retrieve(renewal);
           await handleSubscriptionRenewed(subscription);
           console.log('[Stripe Webhook] Subscription renewed:', subscription.id);
         }
@@ -128,6 +130,6 @@ export async function handleStripeWebhook(req: Request, res: Response) {
     res.json({ received: true });
   } catch (error: any) {
     console.error('[Stripe Webhook] Error processing event:', error);
-    res.status(500).send(`Webhook processing error: ${error.message}`);
+    res.status(500).send("Webhook processing failed");
   }
 }

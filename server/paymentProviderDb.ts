@@ -3,25 +3,40 @@ import { paymentProviderConnections, billingSettings, paymentWebhookEvents } fro
 import { eq, and, desc } from 'drizzle-orm'
 import crypto from 'crypto'
 
+async function providerDb() {
+  const db = await getDb()
+  if (!db) throw new Error('Payment database unavailable.')
+  return db
+}
+
 // Encryption key from environment (32 bytes for AES-256)
-const ENCRYPTION_KEY = process.env.PAYMENT_ENCRYPTION_KEY || 'dojoflow-payment-key-32-bytes!!'
-const IV_LENGTH = 16
+function providerKey() {
+  const key = process.env.PAYMENT_ENCRYPTION_KEY;
+  if (!key || Buffer.byteLength(key) < 32) throw new Error('Payment credential storage is not configured.');
+  return Buffer.from(key).subarray(0,32);
+}
+
 
 // Encrypt sensitive data
 export function encryptKey(text: string): string {
-  const iv = crypto.randomBytes(IV_LENGTH)
-  const cipher = crypto.createCipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY.padEnd(32, '0').slice(0, 32)), iv)
-  let encrypted = cipher.update(text)
-  encrypted = Buffer.concat([encrypted, cipher.final()])
-  return iv.toString('hex') + ':' + encrypted.toString('hex')
+  const iv = crypto.randomBytes(12)
+  const cipher = crypto.createCipheriv('aes-256-gcm', providerKey(), iv)
+  const encrypted = Buffer.concat([cipher.update(text), cipher.final()])
+  return ['v2',iv.toString('hex'),encrypted.toString('hex'),cipher.getAuthTag().toString('hex')].join(':')
 }
 
 // Decrypt sensitive data
 export function decryptKey(text: string): string {
   const parts = text.split(':')
+  if (parts[0]==='v2') {
+    const decipher=crypto.createDecipheriv('aes-256-gcm',providerKey(),Buffer.from(parts[1],'hex'))
+    decipher.setAuthTag(Buffer.from(parts[3],'hex'))
+    return Buffer.concat([decipher.update(Buffer.from(parts[2],'hex')),decipher.final()]).toString()
+  }
+  // Read old records only using the configured key. Newly saved keys use authenticated encryption.
   const iv = Buffer.from(parts[0], 'hex')
   const encryptedText = Buffer.from(parts[1], 'hex')
-  const decipher = crypto.createDecipheriv('aes-256-cbc', Buffer.from(ENCRYPTION_KEY.padEnd(32, '0').slice(0, 32)), iv)
+  const decipher = crypto.createDecipheriv('aes-256-cbc', providerKey(), iv)
   let decrypted = decipher.update(encryptedText)
   decrypted = Buffer.concat([decrypted, decipher.final()])
   return decrypted.toString()
@@ -35,7 +50,7 @@ export function maskKey(key: string): string {
 // ============ Payment Provider Connections ============
 
 export async function getPaymentProviderConnection(organizationId: number) {
-  const db = await getDb()
+  const db = await providerDb()
   const [connection] = await db
     .select()
     .from(paymentProviderConnections)
@@ -56,7 +71,7 @@ export async function createPaymentProviderConnection(data: {
   const encryptedSecretKey = encryptKey(data.secretKey)
   const publicKeyLast4 = maskKey(data.publicKey)
   
-  const db = await getDb()
+  const db = await providerDb()
   const result = await db.insert(paymentProviderConnections).values({
     organizationId: data.organizationId,
     provider: data.provider,
@@ -94,7 +109,7 @@ export async function updatePaymentProviderConnection(
   if (data.status) updateData.status = data.status
   if (data.lastVerifiedAt) updateData.lastVerifiedAt = data.lastVerifiedAt
   
-  const db = await getDb()
+  const db = await providerDb()
   await db
     .update(paymentProviderConnections)
     .set(updateData)
@@ -102,7 +117,7 @@ export async function updatePaymentProviderConnection(
 }
 
 export async function disconnectPaymentProvider(organizationId: number) {
-  const db = await getDb()
+  const db = await providerDb()
   await db
     .update(paymentProviderConnections)
     .set({ status: 'disconnected' })
@@ -110,7 +125,7 @@ export async function disconnectPaymentProvider(organizationId: number) {
 }
 
 export async function deletePaymentProviderConnection(organizationId: number) {
-  const db = await getDb()
+  const db = await providerDb()
   await db
     .delete(paymentProviderConnections)
     .where(eq(paymentProviderConnections.organizationId, organizationId))
@@ -122,8 +137,8 @@ export async function getDecryptedSecretKey(organizationId: number): Promise<str
   if (!connection || !connection.secretKeyEncrypted) return null
   try {
     return decryptKey(connection.secretKeyEncrypted)
-  } catch (e) {
-    console.error('[PaymentProvider] Failed to decrypt secret key:', e)
+  } catch {
+    console.error('[PaymentProvider] Credential unavailable; verify payment key configuration.')
     return null
   }
 }
@@ -131,7 +146,7 @@ export async function getDecryptedSecretKey(organizationId: number): Promise<str
 // ============ Billing Settings ============
 
 export async function getBillingSettings(organizationId: number) {
-  const db = await getDb()
+  const db = await providerDb()
   const [settings] = await db
     .select()
     .from(billingSettings)
@@ -165,7 +180,7 @@ export async function upsertBillingSettings(organizationId: number, data: Partia
 }>) {
   const existing = await getBillingSettings(organizationId)
   
-  const db = await getDb()
+  const db = await providerDb()
   if (existing) {
     await db
       .update(billingSettings)
@@ -190,7 +205,7 @@ export async function logWebhookEvent(data: {
 }) {
   const payloadHash = crypto.createHash('sha256').update(data.payload).digest('hex')
   
-  const db = await getDb()
+  const db = await providerDb()
   await db.insert(paymentWebhookEvents).values({
     organizationId: data.organizationId,
     eventType: data.eventType,
@@ -204,7 +219,7 @@ export async function logWebhookEvent(data: {
 }
 
 export async function getRecentWebhookEvents(organizationId: number, limit: number = 10) {
-  const db = await getDb()
+  const db = await providerDb()
   const events = await db
     .select({
       id: paymentWebhookEvents.id,
@@ -237,7 +252,7 @@ export async function updateWebhookEventStatus(
     updateData.errorMessage = errorMessage
   }
   
-  const db = await getDb()
+  const db = await providerDb()
   await db
     .update(paymentWebhookEvents)
     .set(updateData)

@@ -1,284 +1,146 @@
-import { router, protectedProcedure } from "./_core/trpc";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "./db";
-import { leads, students } from "../drizzle/schema";
-// TODO: campaigns and campaignRecipients don't exist in schema
-const campaigns = null as any;
-const campaignRecipients = null as any;
-import { eq, and, inArray, or, like } from "drizzle-orm";
+import { leads, locations, studentAccounts, studentMessages, students } from "../drizzle/schema";
+import { router } from "./_core/trpc";
+import { broadcasts } from "./growthSchema";
+import { growthAdmin, growthRead, growthWrite } from "./growthAccess";
+import { audienceStamp, campaignFields, id } from "./growthRules";
+import type { getDb } from "./db";
 
+type DB = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+type Campaign = typeof broadcasts.$inferSelect;
+
+async function audience(db: Pick<DB, "selectDistinct">, org: number, program: string | null) {
+  const rows = await db
+    .selectDistinct({ id: students.id })
+    .from(students)
+    .innerJoin(studentAccounts, and(eq(studentAccounts.studentId, students.id), eq(studentAccounts.isActive, 1)))
+    .where(
+      and(
+        eq(students.organizationId, org),
+        eq(students.status, "Active"),
+        program ? eq(students.program, program) : undefined
+      )
+    );
+  return rows.map(s => s.id);
+}
+async function getCampaign(db: Pick<DB, "select">, org: number, campaignId: number): Promise<Campaign> {
+  const [row] = await db
+    .select()
+    .from(broadcasts)
+    .where(and(eq(broadcasts.organizationId, org), eq(broadcasts.id, campaignId)))
+    .limit(1);
+  if (!row) throw new Error("Campaign not found in this school.");
+  return row;
+}
 export const campaignsRouter = router({
-  // Get all campaigns
-  getAll: protectedProcedure
-    .query(async () => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const allCampaigns = await db.select().from(campaigns).orderBy(campaigns.createdAt);
-      return allCampaigns;
-    }),
-
-  // Get single campaign with stats
-  getById: protectedProcedure
-    .input(z.object({ id: z.number() }))
-    .query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const campaign = await db.select().from(campaigns).where(eq(campaigns.id, input.id)).limit(1);
-      if (!campaign.length) throw new Error("Campaign not found");
-      
-      return campaign[0];
-    }),
-
-  // Get campaign recipients
-  getRecipients: protectedProcedure
-    .input(z.object({ campaignId: z.number() }))
-    .query(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const recipients = await db.select()
-        .from(campaignRecipients)
-        .where(eq(campaignRecipients.campaignId, input.campaignId))
-        .orderBy(campaignRecipients.createdAt);
-      
-      return recipients;
-    }),
-
-  // Create campaign
-  create: protectedProcedure
-    .input(z.object({
-      name: z.string(),
-      type: z.enum(["sms", "email"]),
-      subject: z.string().optional(),
-      message: z.string(),
-      audienceFilter: z.object({
-        type: z.enum(["leads", "students", "both"]),
-        statuses: z.array(z.string()).optional(),
-        sources: z.array(z.string()).optional(),
-      }),
-      scheduledAt: z.string().optional(),
-    }))
-    .mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      // Calculate recipients based on audience filter
-      let recipientsList: Array<{
-        type: "lead" | "student";
-        id: number;
-        name: string;
-        contact: string;
-      }> = [];
-      
-      // Get leads if included
-      if (input.audienceFilter.type === "leads" || input.audienceFilter.type === "both") {
-        let leadsQuery = db.select().from(leads);
-        
-        // Apply status filter if provided
-        if (input.audienceFilter.statuses && input.audienceFilter.statuses.length > 0) {
-          leadsQuery = leadsQuery.where(inArray(leads.status, input.audienceFilter.statuses as any));
-        }
-        
-        const leadsData = await leadsQuery;
-        
-        leadsData.forEach(lead => {
-          const contact = input.type === "sms" ? lead.phone : lead.email;
-          if (contact) {
-            recipientsList.push({
-              type: "lead",
-              id: lead.id,
-              name: `${lead.firstName} ${lead.lastName}`,
-              contact,
-            });
-          }
-        });
-      }
-      
-      // Get students if included
-      if (input.audienceFilter.type === "students" || input.audienceFilter.type === "both") {
-        let studentsQuery = db.select().from(students);
-        
-        // Apply status filter if provided
-        if (input.audienceFilter.statuses && input.audienceFilter.statuses.length > 0) {
-          studentsQuery = studentsQuery.where(inArray(students.status, input.audienceFilter.statuses as any));
-        }
-        
-        const studentsData = await studentsQuery;
-        
-        studentsData.forEach(student => {
-          const contact = input.type === "sms" ? student.phone : student.email;
-          if (contact) {
-            recipientsList.push({
-              type: "student",
-              id: student.id,
-              name: `${student.firstName} ${student.lastName}`,
-              contact,
-            });
-          }
-        });
-      }
-      
-      // Create campaign
-      const [campaign] = await db.insert(campaigns).values({
-        name: input.name,
-        type: input.type,
-        subject: input.subject,
-        message: input.message,
-        audienceFilter: JSON.stringify(input.audienceFilter),
-        recipientCount: recipientsList.length,
-        scheduledAt: input.scheduledAt ? new Date(input.scheduledAt) : null,
-        status: input.scheduledAt ? "scheduled" : "draft",
-        createdBy: ctx.user.id,
-      });
-      
-      // Create recipient records
-      if (recipientsList.length > 0) {
-        await db.insert(campaignRecipients).values(
-          recipientsList.map(recipient => ({
-            campaignId: campaign.insertId,
-            recipientType: recipient.type,
-            recipientId: recipient.id,
-            recipientName: recipient.name,
-            recipientContact: recipient.contact,
-            status: "pending" as const,
-          }))
+  overview: growthRead.query(async ({ ctx }) => {
+    const db = ctx.growthDb;
+    const [channels, programs, sites, areas] = await Promise.all([
+      db
+        .select({ source: leads.source, status: leads.status, count: sql<number>`count(*)`.mapWith(Number) })
+        .from(leads)
+        .where(eq(leads.organizationId, ctx.org))
+        .groupBy(leads.source, leads.status),
+      db
+        .select({ name: students.program, count: sql<number>`count(*)`.mapWith(Number) })
+        .from(students)
+        .where(and(eq(students.organizationId, ctx.org), eq(students.status, "Active")))
+        .groupBy(students.program),
+      db
+        .select({ id: locations.id, name: locations.name })
+        .from(locations)
+        .where(and(eq(locations.organizationId, ctx.org), eq(locations.isActive, 1)))
+        .orderBy(asc(locations.name)),
+      db
+        .select({ zip: students.zipCode, count: sql<number>`count(*)`.mapWith(Number) })
+        .from(students)
+        .where(and(eq(students.organizationId, ctx.org), eq(students.status, "Active")))
+        .groupBy(students.zipCode)
+        .orderBy(desc(sql`count(*)`))
+        .limit(12),
+    ]);
+    return { org: ctx.org, role: ctx.growthRole, channels, programs, sites, areas };
+  }),
+  getAll: growthRead.query(async ({ ctx }) =>
+    ctx.growthDb
+      .select()
+      .from(broadcasts)
+      .where(eq(broadcasts.organizationId, ctx.org))
+      .orderBy(desc(broadcasts.updatedAt))
+  ),
+  getById: growthRead.input(z.object({ id })).query(async ({ ctx, input }) => {
+    const campaign = await getCampaign(ctx.growthDb, ctx.org, input.id);
+    if (campaign.channel !== "portal" || campaign.state !== "draft") return { ...campaign, preview: null };
+    const list = await audience(ctx.growthDb, ctx.org, campaign.program);
+    return { ...campaign, preview: { count: list.length, stamp: audienceStamp(list, campaign.revision, campaign.id) } };
+  }),
+  save: growthWrite.input(campaignFields).mutation(async ({ ctx, input }) => {
+    const values = {
+      name: input.name,
+      subject: input.subject,
+      message: input.message,
+      program: (input.audience === "students" && input.program) || null,
+      channel: input.channel,
+      audience: input.audience,
+    };
+    if (!input.id) {
+      const [record] = await ctx.growthDb
+        .insert(broadcasts)
+        .values({ ...values, createdBy: ctx.user.id, organizationId: ctx.org });
+      return { id: record.insertId };
+    }
+    const [result] = await ctx.growthDb
+      .update(broadcasts)
+      .set({ ...values, revision: sql`${broadcasts.revision}+1` })
+      .where(
+        and(
+          eq(broadcasts.organizationId, ctx.org),
+          eq(broadcasts.id, input.id),
+          eq(broadcasts.revision, input.revision!),
+          eq(broadcasts.state, "draft")
+        )
+      );
+    if (!result.affectedRows) throw new Error("This draft changed or was published. Reload before editing.");
+    return { id: input.id };
+  }),
+  publish: growthAdmin.input(z.object({ id, stamp: z.string().length(64) })).mutation(async ({ ctx, input }) => {
+    return ctx.growthDb.transaction(async tx => {
+      const campaign = await getCampaign(tx, ctx.org, input.id);
+      if (campaign.channel !== "portal" || campaign.state !== "draft") throw new Error("Select a portal draft.");
+      const list = await audience(tx, ctx.org, campaign.program);
+      if (!list.length || input.stamp !== audienceStamp(list, campaign.revision, campaign.id))
+        throw new Error("Audience or message changed. Refresh and review before publishing.");
+      const [result] = await tx
+        .update(broadcasts)
+        .set({ state: "published", recipients: list.length })
+        .where(
+          and(
+            eq(broadcasts.organizationId, ctx.org),
+            eq(broadcasts.id, campaign.id),
+            eq(broadcasts.state, "draft"),
+            eq(broadcasts.revision, campaign.revision)
+          )
         );
+      if (!result.affectedRows) throw new Error("This announcement changed or has already been published.");
+      for (let i = 0; i < list.length; i += 100) {
+        await tx
+          .insert(studentMessages)
+          .values(
+            list
+              .slice(i, i + 100)
+              .map(studentId => ({
+                studentId,
+                senderId: ctx.user.id,
+                senderType: "staff" as const,
+                senderName: (ctx.user.name || "School team").slice(0, 255),
+                subject: campaign.subject,
+                content: campaign.message,
+                isRead: 0,
+              }))
+          );
       }
-      
-      return { id: campaign.insertId, recipientCount: recipientsList.length };
-    }),
-
-  // Update campaign
-  update: protectedProcedure
-    .input(z.object({
-      id: z.number(),
-      name: z.string().optional(),
-      subject: z.string().optional(),
-      message: z.string().optional(),
-      scheduledAt: z.string().optional(),
-    }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const updateData: any = {};
-      if (input.name) updateData.name = input.name;
-      if (input.subject !== undefined) updateData.subject = input.subject;
-      if (input.message) updateData.message = input.message;
-      if (input.scheduledAt !== undefined) {
-        updateData.scheduledAt = input.scheduledAt ? new Date(input.scheduledAt) : null;
-      }
-      
-      await db.update(campaigns)
-        .set(updateData)
-        .where(eq(campaigns.id, input.id));
-      
-      return { success: true };
-    }),
-
-  // Send campaign
-  send: protectedProcedure
-    .input(z.object({ id: z.number() }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      // Update campaign status to sending
-      await db.update(campaigns)
-        .set({
-          status: "sending",
-          sentAt:new Date().toISOString(),
-        })
-        .where(eq(campaigns.id, input.id));
-      
-      // Get campaign details
-      const [campaign] = await db.select().from(campaigns).where(eq(campaigns.id, input.id));
-      
-      // Get recipients
-      const recipients = await db.select()
-        .from(campaignRecipients)
-        .where(and(
-          eq(campaignRecipients.campaignId, input.id),
-          eq(campaignRecipients.status, "pending")
-        ));
-      
-      // TODO: Integrate with Twilio/SendGrid to actually send messages
-      // For now, just mark as sent
-      let sentCount = 0;
-      let failedCount = 0;
-      
-      for (const recipient of recipients) {
-        try {
-          // Simulate sending (replace with actual Twilio/SendGrid integration)
-          await db.update(campaignRecipients)
-            .set({
-              status: "sent",
-              sentAt:new Date().toISOString(),
-            })
-            .where(eq(campaignRecipients.id, recipient.id));
-          
-          sentCount++;
-        } catch (error) {
-          await db.update(campaignRecipients)
-            .set({
-              status: "failed",
-              errorMessage: error instanceof Error ? error.message : "Unknown error",
-            })
-            .where(eq(campaignRecipients.id, recipient.id));
-          
-          failedCount++;
-        }
-      }
-      
-      // Update campaign with final stats
-      await db.update(campaigns)
-        .set({
-          status: "sent",
-          sentCount,
-          failedCount,
-          completedAt:new Date().toISOString(),
-        })
-        .where(eq(campaigns.id, input.id));
-      
-      return { sentCount, failedCount };
-    }),
-
-  // Delete campaign
-  delete: protectedProcedure
-    .input(z.object({ id: z.number() }))
-    .mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      // Delete recipients first
-      await db.delete(campaignRecipients).where(eq(campaignRecipients.campaignId, input.id));
-      
-      // Delete campaign
-      await db.delete(campaigns).where(eq(campaigns.id, input.id));
-      
-      return { success: true };
-    }),
-
-  // Get campaign statistics
-  getStats: protectedProcedure
-    .query(async () => {
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
-      
-      const allCampaigns = await db.select().from(campaigns);
-      
-      const stats = {
-        total: allCampaigns.length,
-        draft: allCampaigns.filter(c => c.status === "draft").length,
-        scheduled: allCampaigns.filter(c => c.status === "scheduled").length,
-        sent: allCampaigns.filter(c => c.status === "sent").length,
-        totalRecipients: allCampaigns.reduce((sum, c) => sum + (c.recipientCount || 0), 0),
-        totalSent: allCampaigns.reduce((sum, c) => sum + (c.sentCount || 0), 0),
-        totalDelivered: allCampaigns.reduce((sum, c) => sum + (c.deliveredCount || 0), 0),
-      };
-      
-      return stats;
-    }),
+      return { count: list.length };
+    });
+  }),
 });

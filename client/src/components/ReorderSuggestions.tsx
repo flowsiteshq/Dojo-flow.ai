@@ -1,3 +1,4 @@
+import { useTheme } from "@/contexts/ThemeContext";
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 
 export function ReorderSuggestions() {
+  const {theme}=useTheme();
   const [selectedItem, setSelectedItem] = useState<number | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [expandedItems, setExpandedItems] = useState<Set<number>>(new Set());
@@ -21,7 +23,7 @@ export function ReorderSuggestions() {
   const utils = trpc.useUtils();
 
   // Fetch reorder suggestions
-  const { data: suggestions = [], isLoading } = trpc.merchandise.getReorderSuggestions.useQuery();
+  const { data: suggestions = [], isLoading, isError, refetch } = trpc.merchandise.getReorderSuggestions.useQuery();
 
   // Recalculate all reorder points
   const recalculateMutation = trpc.merchandise.recalculateAllReorderPoints.useMutation({
@@ -87,6 +89,7 @@ export function ReorderSuggestions() {
     setShowSettings(true);
   };
 
+  if(isError)return <div className="school-row"><span role="alert">Reorder estimates unavailable.</span><button className="school-btn" onClick={()=>void refetch()}>Retry</button></div>;
   if (isLoading) {
     return (
       <Card>
@@ -110,7 +113,7 @@ export function ReorderSuggestions() {
     <>
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap gap-2 items-center justify-between">
             <div>
               <CardTitle className="flex items-center gap-2">
                 <Package className="h-5 w-5" />
@@ -135,8 +138,8 @@ export function ReorderSuggestions() {
           {suggestions.length === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
               <Package className="h-12 w-12 mx-auto mb-4 opacity-50" />
-              <p className="text-lg font-medium">All items are well-stocked</p>
-              <p className="text-sm mt-2">No reorder suggestions at this time</p>
+              <p className="text-lg font-medium">No reorder estimates yet</p>
+              <p className="text-sm mt-2">Recalculate after recording stock changes.</p>
             </div>
           ) : (
             <div className="space-y-4">
@@ -175,7 +178,7 @@ export function ReorderSuggestions() {
                           <div>
                             <p className="text-xs font-medium opacity-70">Days Until Stockout</p>
                             <p className="text-2xl font-bold">
-                              {item.daysUntilStockout === 999 ? "∞" : item.daysUntilStockout}
+                              {item.daysUntilStockout === 999 ? "—" : item.daysUntilStockout}
                             </p>
                           </div>
                         </div>
@@ -258,7 +261,7 @@ export function ReorderSuggestions() {
 
       {/* Reorder Settings Dialog */}
       <Dialog open={showSettings} onOpenChange={setShowSettings}>
-        <DialogContent>
+        <DialogContent data-school-theme={theme} className="school-dialog">
           <DialogHeader>
             <DialogTitle>Reorder Settings</DialogTitle>
             <DialogDescription>

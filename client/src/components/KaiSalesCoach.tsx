@@ -1,3 +1,4 @@
+import {toast} from "sonner";
 /**
  * KaiSalesCoach — Stage-Aware Sales Coaching Panel
  *
@@ -223,8 +224,9 @@ function ScriptCard({ block }: { block: ScriptBlock }) {
   const [expanded, setExpanded] = useState(false);
   const Icon = block.icon;
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(block.script);
+  const handleCopy = async () => {
+    try { await navigator.clipboard.writeText(block.script); }
+    catch { setExpanded(true); toast.error("Clipboard unavailable. Select and copy the script manually."); return; }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };

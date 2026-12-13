@@ -1,10 +1,11 @@
 import { TRPCError } from '@trpc/server';
-import { organizations } from '../drizzle/schema';
+import { activeKiosk } from './kioskAccess';
+import { locations } from '../drizzle/schema';
 import { eq, and, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { kiosks } from '../drizzle/schema';
 import { getDb } from './db';
-import { router, protectedProcedure, publicProcedure } from './_core/trpc';
+import { router, orgScopedProcedure, publicProcedure } from './_core/trpc';
 import { KioskConfigSchema } from '../shared/kioskConfigSchema';
 import { DEFAULT_KIOSK_CONFIG } from '../shared/kioskConfig';
 import { storagePut } from './storage';
@@ -13,7 +14,7 @@ import { storagePut } from './storage';
  * Generate a unique slug from a name
  */
 function generateSlug(name: string, orgId: number): string {
-  return `${name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')}-${Date.now()}`;
+  return `${name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').slice(0,110)||'kiosk'}-${crypto.randomUUID()}`;
 }
 
 /**
@@ -48,7 +49,7 @@ export const kioskDeviceRouter = router({
   /**
    * List all kiosks for a specific location
    */
-  listByLocation: protectedProcedure
+  listByLocation: orgScopedProcedure
     .input(z.object({ locationId: z.number() }))
     .query(async ({ ctx, input }) => {
       if (!ctx.db) {
@@ -95,7 +96,7 @@ export const kioskDeviceRouter = router({
   /**
    * Create a new kiosk device
    */
-  create: protectedProcedure
+  create: orgScopedProcedure
     .input(
       z.object({
         locationId: z.number(),
@@ -113,6 +114,8 @@ export const kioskDeviceRouter = router({
 
       try {
         const orgId = ctx.currentOrganizationId;
+        const [site]=await ctx.db.select({id:locations.id}).from(locations).where(and(eq(locations.organizationId,orgId),eq(locations.id,input.locationId),eq(locations.isActive,1))).limit(1);
+        if(!site) throw new TRPCError({code:"NOT_FOUND"});
         const slug = generateSlug(input.name, orgId);
         
         // Store config in new format (draft/published)
@@ -129,24 +132,24 @@ export const kioskDeviceRouter = router({
             locationId: input.locationId,
             name: input.name,
             slug: slug,
-            isActive: 1,
+            isActive: 0,
             config: JSON.stringify(configData),
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           });
 
-        const kioskId = result[0];
+        const kioskId = Number(result[0].insertId);
 
         return {
           id: kioskId,
           name: input.name,
           slug: slug,
-          isActive: 1,
+          isActive: 0,
           draftConfig: input.config || DEFAULT_KIOSK_CONFIG,
           publishedConfig: DEFAULT_KIOSK_CONFIG,
           enabled: true,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+          updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
         };
       } catch (e) {
         console.error('[Kiosk Device] Create error:', e);
@@ -160,7 +163,7 @@ export const kioskDeviceRouter = router({
   /**
    * Get a specific kiosk by ID
    */
-  getById: protectedProcedure
+  getById: orgScopedProcedure
     .input(z.object({ kioskId: z.number() }))
     .query(async ({ ctx, input }) => {
       if (!ctx.db) {
@@ -218,7 +221,7 @@ export const kioskDeviceRouter = router({
    * The slug must be globally unique OR we need to accept orgPublicId as well
    */
   getBySlug: publicProcedure
-    .input(z.object({ slug: z.string() }))
+    .input(z.object({ slug: z.string().min(1).max(255) }))
     .query(async ({ ctx, input }) => {
       if (!ctx.db) {
         throw new TRPCError({
@@ -228,33 +231,7 @@ export const kioskDeviceRouter = router({
       }
 
       try {
-        // Query by slug only - assumes slug is globally unique per organization
-        // If you need org scoping, pass orgPublicId in the URL
-        const result = await ctx.db
-          .select()
-          .from(kiosks)
-          .where(eq(kiosks.slug, input.slug))
-          .limit(1);
-
-        if (!result || result.length === 0) {
-          console.log('[Kiosk Device] Kiosk not found for slug:', input.slug);
-          throw new TRPCError({
-            code: 'NOT_FOUND',
-            message: 'NO_KIOSK_FOUND',
-          });
-        }
-
-        const kiosk = result[0];
-        
-        // Check if isActive (using existing schema field)
-        if (kiosk.isActive !== 1) {
-          console.log('[Kiosk Device] Kiosk is disabled:', kiosk.id);
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'DISABLED',
-          });
-        }
-
+        const kiosk=await activeKiosk(ctx.db,input.slug);
         // Parse config from legacy field
         const configData = parseKioskConfig(kiosk.config);
         const publishedConfig = configData.published;
@@ -265,7 +242,7 @@ export const kioskDeviceRouter = router({
         return {
           id: kiosk.id,
           organizationId: kiosk.organizationId,
-          name: kiosk.name,
+          name: kiosk.locationName, schoolName:kiosk.schoolName,
           slug: kiosk.slug,
           isActive: kiosk.isActive,
           publishedConfig: finalConfig,
@@ -283,7 +260,7 @@ export const kioskDeviceRouter = router({
   /**
    * Save draft configuration for a kiosk
    */
-  saveDraft: protectedProcedure
+  saveDraft: orgScopedProcedure
     .input(
       z.object({
         kioskId: z.number(),
@@ -348,7 +325,7 @@ export const kioskDeviceRouter = router({
           .update(kiosks)
           .set({
             config: JSON.stringify(newConfig),
-            updatedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           })
           .where(
             and(
@@ -375,7 +352,7 @@ export const kioskDeviceRouter = router({
    * Publish kiosk configuration
    * Copies draft config to published config and sets publishedAt timestamp
    */
-  publish: protectedProcedure
+  publish: orgScopedProcedure
     .input(
       z.object({
         kioskId: z.number(),
@@ -413,14 +390,6 @@ export const kioskDeviceRouter = router({
         // Use provided config or current draft
         let configToPublish = input.config;
         if (!configToPublish) {
-          // Try to get from draftConfig field
-          if (current[0].draftConfig) {
-            try {
-              configToPublish = JSON.parse(current[0].draftConfig);
-            } catch (e) {
-              console.error('[Kiosk Device] Failed to parse draftConfig:', e);
-            }
-          }
           // Fall back to legacy config field
           if (!configToPublish) {
             const configData = parseKioskConfig(current[0].config);
@@ -444,7 +413,7 @@ export const kioskDeviceRouter = router({
           configToPublish = validationResult.data;
         }
 
-        const now = new Date().toISOString();
+        const now = new Date().toISOString().slice(0,19).replace("T"," ");
         
         // Store both draft and published config (ensure not undefined)
         const newConfig = {
@@ -485,14 +454,14 @@ export const kioskDeviceRouter = router({
   /**
    * Update a kiosk device
    */
-  update: protectedProcedure
+  update: orgScopedProcedure
     .input(
       z.object({
         kioskId: z.number(),
         patch: z.object({
           name: z.string().optional(),
-          config: z.record(z.any()).optional(),
-          isActive: z.number().optional(),
+          config: z.record(z.string(), z.unknown()).optional(),
+          isActive: z.number().int().min(0).max(1).optional(),
         }),
       })
     )
@@ -506,7 +475,7 @@ export const kioskDeviceRouter = router({
 
       try {
         const updateData: any = {
-          updatedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
         };
 
         if (input.patch.name !== undefined) {
@@ -544,7 +513,7 @@ export const kioskDeviceRouter = router({
   /**
    * Delete a kiosk device (soft delete by setting isActive to 0)
    */
-  delete: protectedProcedure
+  delete: orgScopedProcedure
     .input(z.object({ kioskId: z.number() }))
     .mutation(async ({ ctx, input }) => {
       if (!ctx.db) {
@@ -559,7 +528,7 @@ export const kioskDeviceRouter = router({
           .update(kiosks)
           .set({
             isActive: 0,
-            updatedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           })
           .where(
             and(
@@ -581,7 +550,7 @@ export const kioskDeviceRouter = router({
   /**
    * Duplicate a kiosk device
    */
-  duplicate: protectedProcedure
+  duplicate: orgScopedProcedure
     .input(z.object({ kioskId: z.number() }))
     .mutation(async ({ ctx, input }) => {
       if (!ctx.db) {
@@ -623,18 +592,18 @@ export const kioskDeviceRouter = router({
             slug: newSlug,
             isActive: 1,
             config: orig.config,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           });
 
         return {
-          id: result[0],
+          id: Number(result[0].insertId),
           name: newName,
           slug: newSlug,
           isActive: 1,
           config: orig.config ? JSON.parse(orig.config) : null,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+          updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
         };
       } catch (e) {
         console.error('[Kiosk Device] Duplicate error:', e);
@@ -648,7 +617,7 @@ export const kioskDeviceRouter = router({
   /**
    * Upload a background image for a kiosk
    */
-  uploadBackground: protectedProcedure
+  uploadBackground: orgScopedProcedure
     .input(
       z.object({
         kioskId: z.number(),
@@ -657,6 +626,9 @@ export const kioskDeviceRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      if (!ctx.db) {
+        throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Database not available' });
+      }
       try {
         // Verify kiosk exists and belongs to this org
         const kiosk = await ctx.db
@@ -681,7 +653,7 @@ export const kioskDeviceRouter = router({
         const buffer = Buffer.from(input.imageData, 'base64');
 
         // Upload to S3
-        const storagePath = `kiosk-backgrounds/${ctx.currentOrganizationId}/${input.kioskId}/${Date.now()}-${input.fileName}`;
+        const storagePath = `kiosk-backgrounds/${ctx.currentOrganizationId}/${input.kioskId}/${crypto.randomUUID()}-${input.fileName}`;
         const { url } = await storagePut(storagePath, buffer, 'image/jpeg');
 
         return {

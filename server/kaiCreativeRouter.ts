@@ -154,6 +154,8 @@ async function saveImageToS3(
 // ── Router ────────────────────────────────────────────────────────────────────
 
 export const kaiCreativeRouter = router({
+  availability: orgScopedProcedure.query(() => ({configured: Boolean(process.env.GEMINI_API_KEY?.trim())})),
+
 
   // ── Check context: returns business context + clarification + warnings ───────
   checkContext: orgScopedProcedure
@@ -296,6 +298,7 @@ export const kaiCreativeRouter = router({
 
       // Always save to Creative Library (base64 fallback when S3 unavailable)
       const _genUrlToStore = s3Url ?? `data:${result.mimeType};base64,${result.imageBase64}`;
+      let savedToLibrary = false;
       const _genDb = await getDb();
       if (_genDb) {
         try {
@@ -310,12 +313,14 @@ export const kaiCreativeRouter = router({
             mimeType: result.mimeType,
             createdBy: ctx.user?.id ?? null,
           });
-        } catch (e: any) {
-          console.warn("[KaiCreative] generate DB insert failed:", e?.message);
+          savedToLibrary = true;
+        } catch {
+          console.warn("[KaiCreative] generated asset not saved");
         }
       }
 
       return {
+        savedToLibrary,
         imageUrl,
         imageBase64: result.imageBase64,
         mimeType: result.mimeType,
@@ -462,8 +467,9 @@ export const kaiCreativeRouter = router({
       z.object({
         name: z.string().min(1).max(255),
         assetType: z.enum(["uploaded_logo", "uploaded_photo", "uploaded_other"]),
-        base64Data: z.string(),
-        mimeType: z.string().default("image/png"),
+        outputSize: imageSizeSchema.optional(),
+        base64Data: z.string().min(16).max(11_184_812).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+        mimeType: z.enum(["image/png","image/jpeg","image/webp"]).default("image/png"),
         tags: z.array(z.string()).optional(),
       })
     )
@@ -471,6 +477,10 @@ export const kaiCreativeRouter = router({
       const orgId = ctx.currentOrganizationId as number;
 
       const buffer = Buffer.from(input.base64Data, "base64");
+      const matches = input.mimeType === "image/png" ? buffer.subarray(0,8).toString("hex")==="89504e470d0a1a0a"
+        : input.mimeType === "image/jpeg" ? buffer.subarray(0,3).toString("hex")==="ffd8ff"
+        : buffer.subarray(0,4).toString()==="RIFF" && buffer.subarray(8,12).toString()==="WEBP";
+      if (!matches || buffer.length > 8*1024*1024) throw new TRPCError({code:"BAD_REQUEST",message:"Use a PNG, JPEG or WebP up to 8 MB."});
       const ext = input.mimeType.split("/")[1] ?? "png";
       const key = `creative/${orgId}/${input.assetType}/${Date.now()}.${ext}`;
 
@@ -496,11 +506,12 @@ export const kaiCreativeRouter = router({
         storageKey: uploadKey,
         mimeType: input.mimeType,
         fileSizeBytes: buffer.length,
+        outputSize: input.outputSize,
         tags: input.tags ? JSON.stringify(input.tags) : null,
         createdBy: ctx.user?.id ?? null,
       });
 
-      return { url: uploadUrl, key: uploadKey ?? key };
+      return { url: uploadUrl, key: uploadKey };
     }),
 
   // ── List assets ────────────────────────────────────────────────────────────
@@ -517,7 +528,7 @@ export const kaiCreativeRouter = router({
     .query(async ({ ctx, input }) => {
       const orgId = ctx.currentOrganizationId as number;
       const db = await getDb();
-      if (!db) return { assets: [] };
+      if (!db) throw new TRPCError({code:"SERVICE_UNAVAILABLE",message:"Creative library is unavailable."});
 
       const conditions =
         input.assetType === "all"
@@ -528,12 +539,13 @@ export const kaiCreativeRouter = router({
         .select()
         .from(creativeAssets)
         .where(and(...conditions))
-        .orderBy(desc(creativeAssets.createdAt))
-        .limit(input.limit)
+        .orderBy(desc(creativeAssets.createdAt),desc(creativeAssets.id))
+        .limit(input.limit+1)
         .offset(input.offset);
 
       return {
-        assets: assets.map((a: typeof creativeAssets.$inferSelect) => ({
+        hasNext: assets.length > input.limit,
+        assets: assets.slice(0,input.limit).map((a: typeof creativeAssets.$inferSelect) => ({
           id: a.id,
           assetType: a.assetType,
           name: a.name,
@@ -542,7 +554,7 @@ export const kaiCreativeRouter = router({
           outputSize: a.outputSize,
           mimeType: a.mimeType,
           isFavorited: a.isFavorited === 1,
-          tags: a.tags ? (JSON.parse(a.tags) as string[]) : [],
+          tags: (() => { try { return a.tags ? (JSON.parse(a.tags) as string[]) : [] } catch {return []} })(),
           createdAt: a.createdAt,
         })),
       };
@@ -556,10 +568,11 @@ export const kaiCreativeRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
 
-      await db
+      const [removed] = await db
         .delete(creativeAssets)
         .where(and(eq(creativeAssets.id, input.assetId), eq(creativeAssets.orgId, orgId)));
 
+      if (!removed.affectedRows) throw new TRPCError({code:"NOT_FOUND",message:"Asset not found."});
       return { success: true };
     }),
 
@@ -571,11 +584,12 @@ export const kaiCreativeRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
 
-      await db
+      const [updated] = await db
         .update(creativeAssets)
         .set({ isFavorited: input.isFavorited ? 1 : 0 })
         .where(and(eq(creativeAssets.id, input.assetId), eq(creativeAssets.orgId, orgId)));
 
+      if (!updated.affectedRows) throw new TRPCError({code:"NOT_FOUND",message:"Asset not found."});
       return { success: true };
     }),
 
@@ -677,7 +691,7 @@ export const kaiCreativeRouter = router({
         },
         prompt: input.prompt,
         size: input.size,
-        savedToLibrary: !!(assetIdA || assetIdB),
+        savedToLibrary: !!(assetIdA && assetIdB),
       };
     }),
 
@@ -829,7 +843,7 @@ export const kaiCreativeRouter = router({
       const brand = await getBrandDataForOrg(orgId);
       const copy = await generateMarketingCopy(
         input.program,
-        input.audience,
+        input.audience ?? "",
         input.tone ?? "bold and energetic",
         {
           schoolName: brand.schoolName ?? "",

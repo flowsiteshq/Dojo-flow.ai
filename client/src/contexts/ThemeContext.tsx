@@ -19,7 +19,7 @@ interface ThemeProviderProps {
 }
 
 const STORAGE_KEY = "dojoFlowTheme";
-const MIGRATION_KEY = "dojoFlowThemeMigration_v2";
+
 
 // Marketing/public routes that should always use dark theme
 const MARKETING_ROUTES = ["/", "/public", "/schools", "/fitness", "/studios", "/pricing", "/owner"];
@@ -39,15 +39,6 @@ export function ThemeProvider({
     
     // Marketing pages always use dark theme
     if (isMarketing) {
-      return "dark";
-    }
-    
-    // Migration: Force dark theme once
-    const migrated = localStorage.getItem(MIGRATION_KEY);
-    if (!migrated) {
-      localStorage.removeItem(STORAGE_KEY);
-      localStorage.setItem(MIGRATION_KEY, "true");
-      localStorage.setItem(STORAGE_KEY, "dark");
       return "dark";
     }
     
@@ -93,7 +84,7 @@ export function ThemeProvider({
         const stored = localStorage.getItem(STORAGE_KEY);
         if (stored === "light" || stored === "dark" || stored === "cinematic") {
           setThemeState(stored);
-        }
+        } else setThemeState(defaultTheme);
       }
     };
 

@@ -1,6 +1,6 @@
 import { getDb } from "./db";
 import { leads, studentAttendance, students } from "../drizzle/schema";
-import { eq, and, lt, gte, lte, count } from "drizzle-orm";
+import { eq, and, lt, gte, lte, count, ne, isNull, or, notInArray } from "drizzle-orm";
 
 export interface Alert {
   id: string;
@@ -28,6 +28,8 @@ export async function getDashboardAlerts(organizationId: number): Promise<Alert[
     .where(
       and(
         eq(leads.organizationId, organizationId),
+        or(isNull(leads.source),ne(leads.source,"Fictitious - Lead Orbit Test")),
+        notInArray(leads.status,["Enrolled","Lost/Winback"]),
         lt(leads.lastContactDate, sevenDaysAgo.toISOString())
       )
     );
@@ -40,7 +42,7 @@ export async function getDashboardAlerts(organizationId: number): Promise<Alert[
       title: "Lead Follow-up Overdue",
       description: `${overdueLeads[0]?.count || 0} leads haven't been contacted in 7+ days`,
       count: overdueLeads[0]?.count || 0,
-      link: "/leads?filter=no_contact_7d",
+      link: "/leads?filter=due",
     });
   }
 
@@ -51,12 +53,13 @@ export async function getDashboardAlerts(organizationId: number): Promise<Alert[
 
   // Students with no attendance in 14 days
   const inactiveStudents = await db
-    .select({ studentId: attendance.studentId })
-    .from(attendance)
+    .select({ studentId: studentAttendance.studentId })
+    .from(studentAttendance).innerJoin(students,eq(students.id,studentAttendance.studentId))
     .where(
       and(
-        gte(attendance.checkInTime, fourteenDaysAgo_str),
-        lte(attendance.checkInTime, now_str)
+        eq(students.organizationId,organizationId),eq(studentAttendance.status,"attended"),
+        gte(studentAttendance.classDate, fourteenDaysAgo_str),
+        lte(studentAttendance.classDate, now_str)
       )
     );
 
@@ -68,7 +71,7 @@ export async function getDashboardAlerts(organizationId: number): Promise<Alert[
     .where(
       and(
         eq(students.organizationId, organizationId),
-        eq(students.status, "Active")
+        eq(students.status, "Active"),lte(students.createdAt,fourteenDaysAgo_str)
       )
     );
 
@@ -82,7 +85,7 @@ export async function getDashboardAlerts(organizationId: number): Promise<Alert[
       title: "At-Risk Students",
       description: `${atRiskCount} active students have no attendance in 14+ days`,
       count: atRiskCount,
-      link: "/students?filter=at_risk",
+      link: "/students?filter=at-risk",
     });
   }
 

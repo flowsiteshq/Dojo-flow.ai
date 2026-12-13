@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { router, protectedProcedure } from '../_core/trpc';
-import { getDb } from '../db';
+import { router } from '../_core/trpc';
+import { growthRead, growthWrite } from '../growthAccess';
 import { emailTemplates, smsCampaigns } from '../../drizzle/schema';
 import { eq, and, desc } from 'drizzle-orm';
 
@@ -79,10 +79,9 @@ const DEFAULT_EMAIL_TEMPLATES = [
 
 export const messagingRouter = router({
   // Email Templates
-  getEmailTemplates: protectedProcedure
+  getEmailTemplates: growthRead
     .query(async ({ ctx }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       const templates = await db
         .select()
@@ -93,11 +92,10 @@ export const messagingRouter = router({
       return templates;
     }),
 
-  getEmailTemplate: protectedProcedure
+  getEmailTemplate: growthRead
     .input(z.object({ id: z.number() }))
     .query(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       const [template] = await db
         .select()
@@ -113,7 +111,7 @@ export const messagingRouter = router({
       return template;
     }),
 
-  createEmailTemplate: protectedProcedure
+  createEmailTemplate: growthWrite
     .input(z.object({
       name: z.string(),
       subject: z.string(),
@@ -123,8 +121,7 @@ export const messagingRouter = router({
       variables: z.array(z.string()).optional(),
     }))
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       const [result] = await db
         .insert(emailTemplates)
@@ -143,7 +140,7 @@ export const messagingRouter = router({
       return { id: result.id };
     }),
 
-  updateEmailTemplate: protectedProcedure
+  updateEmailTemplate: growthWrite
     .input(z.object({
       id: z.number(),
       name: z.string(),
@@ -154,8 +151,7 @@ export const messagingRouter = router({
       variables: z.array(z.string()).optional(),
     }))
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       await db
         .update(emailTemplates)
@@ -177,11 +173,10 @@ export const messagingRouter = router({
       return { success: true };
     }),
 
-  deleteEmailTemplate: protectedProcedure
+  deleteEmailTemplate: growthWrite
     .input(z.object({ id: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       await db
         .delete(emailTemplates)
@@ -196,11 +191,10 @@ export const messagingRouter = router({
       return { success: true };
     }),
 
-  resetToDefaultTemplate: protectedProcedure
+  resetToDefaultTemplate: growthWrite
     .input(z.object({ id: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       // Get the template
       const [template] = await db
@@ -243,10 +237,9 @@ export const messagingRouter = router({
       return { success: true };
     }),
 
-  installDefaultTemplates: protectedProcedure
+  installDefaultTemplates: growthWrite
     .mutation(async ({ ctx }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       // Check if templates already exist
       const existing = await db
@@ -287,10 +280,9 @@ export const messagingRouter = router({
     }),
 
   // SMS Campaigns
-  getSMSCampaigns: protectedProcedure
+  getSMSCampaigns: growthRead
     .query(async ({ ctx }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       const campaigns = await db
         .select()
@@ -301,11 +293,10 @@ export const messagingRouter = router({
       return campaigns;
     }),
 
-  getSMSCampaign: protectedProcedure
+  getSMSCampaign: growthRead
     .input(z.object({ id: z.number() }))
     .query(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       const [campaign] = await db
         .select()
@@ -321,15 +312,14 @@ export const messagingRouter = router({
       return campaign;
     }),
 
-  createSMSCampaign: protectedProcedure
+  createSMSCampaign: growthWrite
     .input(z.object({
       name: z.string(),
       message: z.string().max(160),
       scheduled_at: z.string().optional(),
     }))
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       const [result] = await db
         .insert(smsCampaigns)
@@ -346,7 +336,7 @@ export const messagingRouter = router({
       return { id: result.id };
     }),
 
-  updateSMSCampaign: protectedProcedure
+  updateSMSCampaign: growthWrite
     .input(z.object({
       id: z.number(),
       name: z.string(),
@@ -354,8 +344,7 @@ export const messagingRouter = router({
       scheduled_at: z.string().optional(),
     }))
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       await db
         .update(smsCampaigns)
@@ -375,44 +364,16 @@ export const messagingRouter = router({
       return { success: true };
     }),
 
-  sendSMSCampaign: protectedProcedure
-    .input(z.object({
-      id: z.number(),
-      recipient_ids: z.array(z.number()),
-    }))
-    .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
-      
-      // Update campaign status
-      await db
-        .update(smsCampaigns)
-        .set({
-          status: 'sent',
-          recipientCount: input.recipient_ids.length,
-        })
-        .where(
-          and(
-            eq(smsCampaigns.id, input.id),
-            eq(smsCampaigns.orgId, ctx.currentOrganizationId)
-          )
-        );
-
-      // TODO: Integrate with SMS provider (Twilio, etc.)
-      // For now, just mark as sent
-      
-      return { 
-        success: true, 
-        message: 'SMS campaign sent successfully',
-        recipient_count: input.recipient_ids.length 
-      };
+  sendSMSCampaign: growthWrite
+    .input(z.object({id:z.number(),recipient_ids:z.array(z.number())}))
+    .mutation(async () => {
+      throw new Error("Bulk SMS delivery is not enabled. Your draft has not been sent.");
     }),
 
-  deleteSMSCampaign: protectedProcedure
+  deleteSMSCampaign: growthWrite
     .input(z.object({ id: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      const db = await getDb();
-      if (!db) throw new Error('Database not available');
+      const db = ctx.growthDb;
       
       await db
         .delete(smsCampaigns)

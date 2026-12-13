@@ -51,7 +51,7 @@ export const DEFAULT_SCORING_RULES: Record<string, { points: number; description
  * Get scoring rules from database, falling back to defaults
  */
 export async function getScoringRules(): Promise<Record<string, number>> {
-  const db = getDb();
+  const db = await getDb();
   if (!db) {
     return Object.fromEntries(
       Object.entries(DEFAULT_SCORING_RULES).map(([k, v]) => [k, v.points])
@@ -118,7 +118,7 @@ function getActivityScoreKey(activity: {
  * Calculate lead score based on all activities
  */
 export async function calculateLeadScore(leadId: number): Promise<number> {
-  const db = getDb();
+  const db = await getDb();
   if (!db) return 50;
   
   const rules = await getScoringRules();
@@ -168,7 +168,7 @@ export async function calculateLeadScore(leadId: number): Promise<number> {
  * Update lead score in database
  */
 export async function updateLeadScore(leadId: number): Promise<number> {
-  const db = getDb();
+  const db = await getDb();
   const score = await calculateLeadScore(leadId);
   
   if (db) {
@@ -176,7 +176,7 @@ export async function updateLeadScore(leadId: number): Promise<number> {
       .update(leads)
       .set({
         leadScore: score,
-        leadScoreUpdatedAt:new Date().toISOString(),
+        leadScoreUpdatedAt:new Date().toISOString().slice(0,19).replace('T',' '),
       })
       .where(eq(leads.id, leadId));
   }
@@ -187,11 +187,11 @@ export async function updateLeadScore(leadId: number): Promise<number> {
 /**
  * Recalculate scores for all leads
  */
-export async function recalculateAllLeadScores(): Promise<{ updated: number; errors: number }> {
-  const db = getDb();
+export async function recalculateAllLeadScores(organizationId: number): Promise<{ updated: number; errors: number }> {
+  const db = await getDb();
   if (!db) return { updated: 0, errors: 0 };
   
-  const allLeads = await db.select({ id: leads.id }).from(leads);
+  const allLeads = await db.select({ id: leads.id }).from(leads).where(eq(leads.organizationId,organizationId));
   
   let updated = 0;
   let errors = 0;
@@ -233,7 +233,7 @@ export function getScoreLabel(score: number): string {
  * Initialize default scoring rules in database
  */
 export async function initializeScoringRules(): Promise<void> {
-  const db = getDb();
+  const db = await getDb();
   if (!db) return;
   
   const existingRules = await db.select().from(leadScoringRules);

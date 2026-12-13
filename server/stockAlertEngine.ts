@@ -66,6 +66,9 @@ export async function checkLowStockItems(): Promise<AlertCheckResult> {
       .from(merchandiseItems)
       .where(
         and(
+          // Legacy global recipients are not school-specific. Never send them
+          // school inventory, and fail closed until the ownership migration runs.
+          sql`merchandise_items.organization_id IS NULL`,
           sql`${merchandiseItems.stockQuantity} IS NOT NULL`,
           sql`${merchandiseItems.lowStockThreshold} IS NOT NULL`,
           lte(merchandiseItems.stockQuantity, sql`${merchandiseItems.lowStockThreshold}`),
@@ -245,7 +248,7 @@ async function sendStockAlertSMS(item: LowStockItem, recipients: string): Promis
 /**
  * Get all active (unresolved) stock alerts
  */
-export async function getActiveAlerts() {
+export async function getActiveAlerts(org:number) {
   const db = await getDb();
   if (!db) throw new Error("Database not initialized");
 
@@ -262,7 +265,7 @@ export async function getActiveAlerts() {
     })
     .from(stockAlerts)
     .innerJoin(merchandiseItems, eq(stockAlerts.itemId, merchandiseItems.id))
-    .where(eq(stockAlerts.isResolved, 0))
+    .where(and(sql`merchandise_items.organization_id = ${org}`,eq(stockAlerts.isResolved, 0)))
     .orderBy(sql`${stockAlerts.createdAt} DESC`);
 
   return alerts;
@@ -271,7 +274,7 @@ export async function getActiveAlerts() {
 /**
  * Get alert history (all alerts including resolved)
  */
-export async function getAlertHistory(limit: number = 50) {
+export async function getAlertHistory(org:number,limit: number = 50) {
   const db = await getDb();
   if (!db) throw new Error("Database not initialized");
 
@@ -286,6 +289,7 @@ export async function getAlertHistory(limit: number = 50) {
     })
     .from(stockAlerts)
     .innerJoin(merchandiseItems, eq(stockAlerts.itemId, merchandiseItems.id))
+    .where(sql`merchandise_items.organization_id = ${org}`)
     .orderBy(sql`${stockAlerts.createdAt} DESC`)
     .limit(limit);
 

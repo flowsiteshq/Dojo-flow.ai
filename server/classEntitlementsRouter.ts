@@ -1,12 +1,13 @@
 import { z } from "zod";
-import { publicProcedure, protectedProcedure, router } from "./_core/trpc.js";
+import { router } from "./_core/trpc.js";
+import { platformCatalogProcedure } from "./commerceAccess";
 import { getDb } from "./db.js";
 import { classEntitlements } from "../drizzle/schema.js";
 import { eq } from "drizzle-orm";
 
 export const classEntitlementsRouter = router({
   // Get all entitlements
-  getAll: publicProcedure.query(async () => {
+  getAll: platformCatalogProcedure.query(async () => {
     const db = await getDb();
     if (!db) throw new Error("Database not available");
     
@@ -19,7 +20,7 @@ export const classEntitlementsRouter = router({
   }),
   
   // Get single entitlement by ID
-  getById: publicProcedure
+  getById: platformCatalogProcedure
     .input(z.object({ id: z.number() }))
     .query(async ({ input }) => {
       const db = await getDb();
@@ -35,7 +36,7 @@ export const classEntitlementsRouter = router({
     }),
   
   // Create new entitlement
-  create: protectedProcedure
+  create: platformCatalogProcedure
     .input(z.object({
       name: z.string(),
       description: z.string().optional(),
@@ -56,7 +57,7 @@ export const classEntitlementsRouter = router({
     }),
   
   // Update entitlement
-  update: protectedProcedure
+  update: platformCatalogProcedure
     .input(z.object({
       id: z.number(),
       name: z.string().optional(),
@@ -84,7 +85,7 @@ export const classEntitlementsRouter = router({
     }),
   
   // Delete (soft delete) entitlement
-  delete: protectedProcedure
+  delete: platformCatalogProcedure
     .input(z.object({ id: z.number() }))
     .mutation(async ({ input }) => {
       const db = await getDb();

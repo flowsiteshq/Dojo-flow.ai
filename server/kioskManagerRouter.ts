@@ -1,3 +1,4 @@
+import { platformCatalogProcedure } from "./commerceAccess";
 import { TRPCError } from '@trpc/server';
 import { eq, and } from 'drizzle-orm';
 import { z } from 'zod';
@@ -28,9 +29,9 @@ export const kioskManagerRouter = router({
   /**
    * Seed default location if none exist
    */
-  seedDefaultLocation: protectedProcedure
+  seedDefaultLocation: platformCatalogProcedure
     .mutation(async ({ ctx }) => {
-      if (!ctx.db || !ctx.organizationId) {
+      if (!ctx.db || !ctx.currentOrganizationId) {
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Database or organization context not available',
@@ -58,14 +59,14 @@ export const kioskManagerRouter = router({
             kioskAppearanceDraft: JSON.stringify(DEFAULT_SETTINGS),
             kioskAppearancePublished: JSON.stringify(DEFAULT_SETTINGS),
             kioskAppearanceVersion: 1,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           });
 
         return {
           success: true,
           message: 'Default location created',
-          locationId: result[0],
+          locationId: Number(result[0].insertId),
         };
       } catch (error) {
         console.error('Error seeding default location:', error);
@@ -79,7 +80,7 @@ export const kioskManagerRouter = router({
   /**
    * Get all kiosk locations (PUBLIC - for kiosk display)
    */
-  getKioskLocations: publicProcedure
+  getKioskLocations: platformCatalogProcedure
     .query(async ({ ctx }) => {
       if (!ctx.db) {
         throw new TRPCError({
@@ -155,10 +156,10 @@ export const kioskManagerRouter = router({
   /**
    * Get a single location with its kiosk configuration
    */
-  getLocation: protectedProcedure
+  getLocation: orgScopedProcedure
     .input(z.object({ locationId: z.number() }))
     .query(async ({ ctx, input }) => {
-      if (!ctx.db || !ctx.organizationId) {
+      if (!ctx.db || !ctx.currentOrganizationId) {
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Database or organization context not available',
@@ -172,7 +173,7 @@ export const kioskManagerRouter = router({
           .where(
             and(
               eq(locations.id, input.locationId),
-              eq(locations.organizationId, ctx.organizationId)
+              eq(locations.organizationId, ctx.currentOrganizationId)
             )
           )
           .limit(1);
@@ -198,7 +199,7 @@ export const kioskManagerRouter = router({
   /**
    * Create a new kiosk location
    */
-  createKioskLocation: protectedProcedure
+  createKioskLocation: platformCatalogProcedure
     .input(
       z.object({
         name: z.string().min(1, 'Location name is required'),
@@ -222,13 +223,13 @@ export const kioskManagerRouter = router({
             kioskAppearanceDraft: JSON.stringify(DEFAULT_SETTINGS),
             kioskAppearancePublished: JSON.stringify(DEFAULT_SETTINGS),
             kioskAppearanceVersion: 1,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           });
 
         return {
           success: true,
-          locationId: result[0],
+          locationId: Number(result[0].insertId),
           message: 'Kiosk location created successfully',
         };
       } catch (error) {
@@ -243,7 +244,7 @@ export const kioskManagerRouter = router({
   /**
    * Create a new location (original method)
    */
-  createLocation: protectedProcedure
+  createLocation: orgScopedProcedure
     .input(
       z.object({
         name: z.string().min(1, 'Location name is required'),
@@ -254,7 +255,7 @@ export const kioskManagerRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (!ctx.db || !ctx.organizationId) {
+      if (!ctx.db || !ctx.currentOrganizationId) {
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Database or organization context not available',
@@ -270,16 +271,16 @@ export const kioskManagerRouter = router({
             city: input.city,
             state: input.state,
             zipCode: input.zipCode,
-            organizationId: ctx.organizationId,
+            organizationId: ctx.currentOrganizationId,
             isActive: 1,
             kioskEnabled: 1,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           });
 
         return {
           success: true,
-          locationId: result[0],
+          locationId: Number(result[0].insertId),
           message: 'Location created successfully',
         };
       } catch (error) {
@@ -294,7 +295,7 @@ export const kioskManagerRouter = router({
   /**
    * Update a kiosk location
    */
-  updateLocation: protectedProcedure
+  updateLocation: orgScopedProcedure
     .input(
       z.object({
         locationId: z.number(),
@@ -307,7 +308,7 @@ export const kioskManagerRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      if (!ctx.db || !ctx.organizationId) {
+      if (!ctx.db || !ctx.currentOrganizationId) {
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Database or organization context not available',
@@ -316,7 +317,7 @@ export const kioskManagerRouter = router({
 
       try {
         const updateData: any = {
-          updatedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
         };
 
         if (input.name !== undefined) updateData.name = input.name;
@@ -332,7 +333,7 @@ export const kioskManagerRouter = router({
           .where(
             and(
               eq(locations.id, input.locationId),
-              eq(locations.organizationId, ctx.organizationId)
+              eq(locations.organizationId, ctx.currentOrganizationId)
             )
           );
 
@@ -352,10 +353,10 @@ export const kioskManagerRouter = router({
   /**
    * Delete a kiosk location
    */
-  deleteLocation: protectedProcedure
+  deleteLocation: orgScopedProcedure
     .input(z.object({ locationId: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      if (!ctx.db || !ctx.organizationId) {
+      if (!ctx.db || !ctx.currentOrganizationId) {
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Database or organization context not available',
@@ -368,7 +369,7 @@ export const kioskManagerRouter = router({
           .where(
             and(
               eq(locations.id, input.locationId),
-              eq(locations.organizationId, ctx.organizationId)
+              eq(locations.organizationId, ctx.currentOrganizationId)
             )
           );
 
@@ -388,7 +389,7 @@ export const kioskManagerRouter = router({
   /**
    * Get kiosk configuration by location ID (PUBLIC - for kiosk display)
    */
-  getKioskConfig: publicProcedure
+  getKioskConfig: platformCatalogProcedure
     .input(z.object({ kioskLocationId: z.number().positive() }))
     .query(async ({ ctx, input }) => {
       if (!ctx.db) {
@@ -438,11 +439,11 @@ export const kioskManagerRouter = router({
   /**
    * Update kiosk appearance (draft)
    */
-  updateKioskAppearance: protectedProcedure
+  updateKioskAppearance: platformCatalogProcedure
     .input(
       z.object({
         kioskLocationId: z.number(),
-        appearance: z.record(z.any()),
+        appearance: z.record(z.string(), z.unknown()),
       })
     )
     .mutation(async ({ ctx, input }) => {
@@ -460,7 +461,7 @@ export const kioskManagerRouter = router({
           .update(kioskLocations)
           .set({
             kioskAppearanceDraft: appearanceJson,
-            updatedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           })
           .where(eq(kioskLocations.id, input.kioskLocationId));
 
@@ -480,7 +481,7 @@ export const kioskManagerRouter = router({
   /**
    * Publish kiosk appearance
    */
-  publishKioskAppearance: protectedProcedure
+  publishKioskAppearance: platformCatalogProcedure
     .input(z.object({ kioskLocationId: z.number() }))
     .mutation(async ({ ctx, input }) => {
       if (!ctx.db) {
@@ -512,7 +513,7 @@ export const kioskManagerRouter = router({
           .set({
             kioskAppearancePublished: currentConfig.kioskAppearanceDraft,
             kioskAppearanceVersion: newVersion,
-            updatedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           })
           .where(eq(kioskLocations.id, input.kioskLocationId));
 
@@ -534,7 +535,7 @@ export const kioskManagerRouter = router({
   /**
    * Rename a kiosk location
    */
-  renameLocation: protectedProcedure
+  renameLocation: platformCatalogProcedure
     .input(z.object({
       locationId: z.number().positive(),
       name: z.string().min(1).max(255),
@@ -548,15 +549,15 @@ export const kioskManagerRouter = router({
       }
 
       try {
-        const result = await ctx.db
+        const [result] = await ctx.db
           .update(kioskLocations)
           .set({
             name: input.name,
-            updatedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           })
           .where(eq(kioskLocations.id, input.locationId));
 
-        if (result.rowsAffected === 0) {
+        if (result.affectedRows === 0) {
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Location not found',
@@ -577,7 +578,7 @@ export const kioskManagerRouter = router({
   /**
    * Duplicate a kiosk location with all its settings
    */
-  duplicateLocation: protectedProcedure
+  duplicateLocation: platformCatalogProcedure
     .input(z.object({
       locationId: z.number().positive(),
       name: z.string().min(1).max(255),
@@ -617,16 +618,16 @@ export const kioskManagerRouter = router({
             kioskAppearanceDraft: source.kioskAppearanceDraft,
             kioskAppearancePublished: source.kioskAppearancePublished,
             kioskAppearanceVersion: source.kioskAppearanceVersion,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           });
 
         return {
-          id: result[0],
+          id: Number(result[0].insertId),
           name: input.name,
           isActive: 1,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+          updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
         };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
@@ -641,7 +642,7 @@ export const kioskManagerRouter = router({
   /**
    * Archive a kiosk location (soft delete - sets isActive to 0)
    */
-  archiveLocation: protectedProcedure
+  archiveLocation: platformCatalogProcedure
     .input(z.object({
       locationId: z.number().positive(),
     }))
@@ -667,15 +668,15 @@ export const kioskManagerRouter = router({
           });
         }
 
-        const result = await ctx.db
+        const [result] = await ctx.db
           .update(kioskLocations)
           .set({
             isActive: 0,
-            updatedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           })
           .where(eq(kioskLocations.id, input.locationId));
 
-        if (result.rowsAffected === 0) {
+        if (result.affectedRows === 0) {
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Location not found',
@@ -754,7 +755,9 @@ export const kioskManagerRouter = router({
       }
 
       try {
-        const slug = input.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
+        const [site]=await ctx.db.select({id:locations.id}).from(locations).where(and(eq(locations.organizationId,ctx.currentOrganizationId),eq(locations.id,input.locationId))).limit(1);
+        if(!site) throw new TRPCError({code:"NOT_FOUND"});
+        const slug = input.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + crypto.randomUUID();
 
         const result = await ctx.db
           .insert(kiosks)
@@ -765,17 +768,17 @@ export const kioskManagerRouter = router({
             slug: slug,
             isActive: 1,
             config: JSON.stringify(DEFAULT_SETTINGS),
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           });
 
         return {
-          id: result[0],
+          id: Number(result[0].insertId),
           name: input.name,
           slug: slug,
           isActive: 1,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+          updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
         };
       } catch (error) {
         console.error('Error creating kiosk:', error);
@@ -847,11 +850,11 @@ export const kioskManagerRouter = router({
 
       try {
         console.log('[KioskManager] updateKiosk called with input:', { kioskId: input.kioskId, hasConfig: !!input.config, orgId });
-        const updateData: any = { updatedAt: new Date().toISOString() };
+        const updateData: any = { updatedAt: new Date().toISOString().slice(0,19).replace("T"," ") };
 
         if (input.name) {
           updateData.name = input.name;
-          updateData.slug = input.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
+          updateData.slug = input.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + crypto.randomUUID();
         }
 
         if (input.config) {
@@ -909,7 +912,7 @@ export const kioskManagerRouter = router({
   deleteKiosk: orgScopedProcedure
     .input(z.object({ kioskId: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      if (!ctx.db || !ctx.organizationId) {
+      if (!ctx.db || !ctx.currentOrganizationId) {
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Database or organization context not available',
@@ -917,16 +920,16 @@ export const kioskManagerRouter = router({
       }
 
       try {
-        const result = await ctx.db
+        const [result] = await ctx.db
           .delete(kiosks)
           .where(
             and(
               eq(kiosks.id, input.kioskId),
-              eq(kiosks.organizationId, ctx.organizationId)
+              eq(kiosks.organizationId, ctx.currentOrganizationId)
             )
           );
 
-        if (result.rowsAffected === 0) {
+        if (result.affectedRows === 0) {
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Kiosk not found',
@@ -969,7 +972,7 @@ export const kioskManagerRouter = router({
           .where(
             and(
               eq(kiosks.id, input.kioskId),
-              eq(kiosks.organizationId, ctx.organizationId)
+              eq(kiosks.organizationId, ctx.currentOrganizationId)
             )
           )
           .limit(1);
@@ -982,28 +985,30 @@ export const kioskManagerRouter = router({
         }
 
         const sourceKiosk = source[0];
-        const slug = input.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
+        const [site]=await ctx.db.select({id:locations.id}).from(locations).where(and(eq(locations.organizationId,ctx.currentOrganizationId),eq(locations.id,sourceKiosk.locationId))).limit(1);
+        if(!site) throw new TRPCError({code:"NOT_FOUND"});
+        const slug = input.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '') + '-' + crypto.randomUUID();
 
         const result = await ctx.db
           .insert(kiosks)
           .values({
-            organizationId: ctx.organizationId,
+            organizationId: ctx.currentOrganizationId,
             locationId: sourceKiosk.locationId,
             name: input.name,
             slug: slug,
             isActive: 1,
             config: sourceKiosk.config,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+            updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
           });
 
         return {
-          id: result[0],
+          id: Number(result[0].insertId),
           name: input.name,
           slug: slug,
           isActive: 1,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString().slice(0,19).replace("T"," "),
+          updatedAt: new Date().toISOString().slice(0,19).replace("T"," "),
         };
       } catch (error) {
         if (error instanceof TRPCError) throw error;

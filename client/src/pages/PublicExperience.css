@@ -1,0 +1,740 @@
+/* Public pages intentionally keep their light palette, independent of workspace themes. */
+.dfw {
+  --ink: #152033;
+  --muted: #536074;
+  --red: #be1f39;
+  --line: #e3dfda;
+  --paper: #faf9f6;
+  font-family:
+    Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  color-scheme: light;
+  color: var(--ink);
+  background: var(--paper);
+  padding-top: var(--cookie-bar-height, 0px);
+  min-height: 100dvh;
+  line-height: 1.55;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.dfw *,
+.dfw *::before,
+.dfw *::after {
+  box-sizing: border-box;
+}
+.dfw :is(h1, h2, h3, p, ul, fieldset) {
+  margin: 0;
+}
+.dfw :is(h1, h2, h3) {
+  color: var(--ink);
+  font-weight: 740;
+  text-wrap: balance;
+  letter-spacing: -0.045em;
+}
+.dfw h1 {
+  font-size: clamp(2.4rem, 4.8vw, 4.5rem);
+  line-height: 1.05;
+}
+.dfw h2 {
+  font-size: clamp(1.85rem, 3.4vw, 2.9rem);
+  line-height: 1.13;
+}
+.dfw h3 {
+  font-size: 1.25rem;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+}
+.dfw a,
+.dfw .dfw-text {
+  color: var(--red);
+  font-weight: 620;
+  text-decoration: none;
+}
+.dfw :is(a, .dfw-text):hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.dfw button {
+  background: none;
+  color: inherit;
+  font: inherit;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.dfw button:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+.dfw :is(a, button, input, summary):focus-visible {
+  outline: 3px solid #234ca9;
+  outline-offset: 3px;
+}
+.dfw :is(a, button, input, summary, [id]) {
+  scroll-margin-top: calc(18px + var(--cookie-bar-height, 0px));
+}
+.dfw img {
+  display: block;
+}
+.dfw svg {
+  flex: none;
+}
+.dfw-width {
+  width: min(1250px, calc(100% - 72px));
+  margin-inline: auto;
+}
+.dfw-skip {
+  position: fixed;
+  top: var(--cookie-bar-height, 0px);
+  left: 12px;
+  background: white;
+  padding: 10px;
+  z-index: 40;
+  transform: translateY(-200%);
+}
+.dfw-skip:focus {
+  transform: none;
+}
+.dfw .dfw-btn {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #bc1c36;
+  border-radius: 13px;
+  background: linear-gradient(150deg, #d82840, #b61730);
+  box-shadow:
+    inset 0 1px #ffffff26,
+    0 5px 14px #b617301a;
+  color: #fff;
+  font-size: 0.95rem;
+  font-weight: 650;
+  line-height: 1.4;
+  text-align: center;
+  padding: 13px 22px;
+  min-height: 46px;
+}
+.dfw .dfw-btn:not(:disabled):hover {
+  color: white;
+  text-decoration: none;
+  background: #ab1830;
+}
+.dfw .dfw-quiet {
+  color: var(--ink);
+  border-color: #d8d3ce;
+  background: #ffffffdf;
+  box-shadow: 0 2px 5px #3f342d08;
+}
+.dfw .dfw-quiet:hover:not(:disabled) {
+  color: var(--ink);
+  background: #f3eee7;
+}
+.dfw-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.dfw-brand {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 44px;
+}
+.dfw-brand img {
+  width: 144px;
+  height: 48px;
+  object-fit: contain;
+}
+.dfw-header {
+  position: relative;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+  z-index: 12;
+}
+.dfw-header .dfw-width,
+.dfw-nav,
+.dfw-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(18px, 2.5vw, 40px);
+}
+.dfw-header .dfw-width {
+  min-height: 78px;
+}
+.dfw-header :is(a:not(.dfw-btn), button) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+.dfw-header a[aria-current],
+.dfw-header a:not(.dfw-btn):hover {
+  color: var(--red);
+  text-decoration: none;
+}
+.dfw-header .dfw-btn {
+  padding: 10px 17px;
+  min-height: 44px;
+}
+.dfw-header button.dfw-menu,
+#dfw-mobile-nav {
+  display: none;
+}
+.dfw-footer {
+  background: #f2efe9;
+  border-top: 1px solid var(--line);
+  padding: 54px 0 64px;
+}
+.dfw-footer .dfw-width {
+  display: grid;
+  grid-template-columns: 1.5fr repeat(3, 1fr);
+  gap: 32px;
+}
+.dfw-footer .dfw-width > * {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.dfw-footer strong {
+  margin: 7px 0 10px;
+  font-size: 0.95rem;
+}
+.dfw-footer a:not(.dfw-brand) {
+  color: #4a5667;
+  font-size: 0.91rem;
+  font-weight: 500;
+  padding-block: 6px;
+}
+.dfw-section {
+  padding-block: clamp(52px, 6vw, 90px);
+}
+.dfw-industries,
+.dfw-workflow {
+  display: grid;
+  gap: 24px;
+  margin-top: 32px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+}
+.dfw-industries a {
+  color: var(--ink);
+  display: block;
+}
+.dfw-industries img {
+  width: 100%;
+  height: clamp(200px, 19vw, 290px);
+  border-radius: 22px;
+  object-fit: cover;
+  background: #e7e2dc;
+}
+.dfw-industries span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 0;
+  font-size: 1.2rem;
+  letter-spacing: -0.025em;
+}
+.dfw-industries svg {
+  color: var(--red);
+}
+.dfw-strip {
+  background: #fff;
+  border-top: 1px solid var(--line);
+}
+.dfw-workflow > div {
+  border-top: 1px solid var(--line);
+  padding-top: 23px;
+}
+.dfw-workflow p {
+  margin-top: 10px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.dfw-workflow + .dfw-actions {
+  margin-top: 34px;
+}
+.dfw-industry {
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  gap: clamp(30px, 5vw, 84px);
+  align-items: center;
+  padding-block: clamp(42px, 5.65vw, 86px);
+}
+.dfw-industry img {
+  width: 100%;
+  height: clamp(340px, 35vw, 500px);
+  border-radius: 26px;
+  object-fit: cover;
+  box-shadow: 0 20px 45px #3c2b2121;
+}
+.dfw-kicker {
+  color: var(--red);
+  font-weight: 660;
+  margin-bottom: 18px !important;
+}
+.dfw .dfw-intro {
+  max-width: 640px;
+  margin: 22px 0 30px;
+  color: var(--muted);
+  font-size: clamp(1.04rem, 1.5vw, 1.22rem);
+  line-height: 1.7;
+}
+
+/* Sign-in, recovery and workspace selection */
+.dfw-account {
+  display: grid;
+  grid-template-columns: minmax(500px, 0.96fr) 1.04fr;
+  background: #fff;
+}
+.dfw-account-sheet {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: min(calc(100% - 72px), 435px);
+  margin: auto;
+  padding-block: 30px;
+  gap: 40px;
+  min-height: calc(100dvh - var(--cookie-bar-height, 0px));
+}
+.dfw-account-body {
+  width: 100%;
+  margin-block: auto;
+  display: grid;
+  gap: 18px;
+  color: var(--muted);
+}
+.dfw-account-body h1 {
+  font-size: clamp(2rem, 3.2vw, 2.9rem);
+}
+.dfw-account-body form {
+  display: grid;
+  gap: 17px;
+  margin-top: 6px;
+}
+.dfw-account-sheet nav {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  font-size: 0.91rem;
+  flex-wrap: wrap;
+}
+.dfw-account-sheet nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  color: var(--muted);
+}
+.dfw-account-sheet .dfw-other {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  justify-content: space-between;
+  gap: 10px;
+}
+.dfw-other a:hover {
+  color: var(--red);
+}
+.dfw-account-photo {
+  background: #ece6db url("/belt-ceremony.jpg") center / cover no-repeat;
+  border-radius: 24px;
+  margin: 20px 20px 20px 0;
+}
+.dfw label {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.dfw input:not([type="checkbox"]) {
+  width: 100%;
+  min-width: 0;
+  display: block;
+  border: 1px solid #c7c8cc;
+  border-radius: 11px;
+  padding: 12px 14px;
+  margin-top: 7px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 450;
+}
+.dfw input::placeholder {
+  color: #657084;
+}
+.dfw-password {
+  position: relative;
+}
+.dfw-password input:not([type="checkbox"]) {
+  padding-right: 54px;
+}
+.dfw-password button {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  right: 0;
+  width: 48px;
+  inset-block: 0;
+  border-radius: 11px;
+}
+.dfw label.dfw-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-weight: 440;
+  color: var(--muted);
+}
+.dfw-consent input {
+  flex: none;
+  width: 19px;
+  height: 19px;
+  margin-top: 2px;
+  accent-color: var(--red);
+}
+.dfw-recovery {
+  justify-self: end;
+  font-size: 0.9rem;
+}
+.dfw-recovery,
+.dfw #password-help {
+  margin-top: -8px;
+}
+.dfw .dfw-error {
+  margin: 0;
+  padding: 12px 14px;
+  color: #91132a;
+  background: #fff1f3;
+  border: 1px solid #facbd2;
+  border-radius: 10px;
+  font-size: 0.92rem;
+}
+.dfw-schools {
+  display: grid;
+  gap: 11px;
+}
+.dfw-schools button {
+  border: 1px solid #dbd8d2;
+  padding: 14px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 16px;
+  color: var(--ink);
+  font-weight: 640;
+}
+.dfw-schools button:hover {
+  border-color: var(--red);
+  background: #fff6f5;
+}
+.dfw-schools span {
+  flex: 1;
+}
+.dfw-schools small {
+  display: block;
+  color: var(--muted);
+  font-weight: 500;
+  text-transform: capitalize;
+}
+
+/* Plans */
+.dfw-pricing h1 {
+  font-size: clamp(2.4rem, 4vw, 3.75rem);
+}
+.dfw-context {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-bottom: 25px;
+}
+.dfw .dfw-filters {
+  border: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 18px;
+}
+.dfw-filters legend {
+  margin-bottom: 14px;
+  font-weight: 640;
+  font-size: 1.1rem;
+}
+.dfw-filters button {
+  min-height: 48px;
+}
+.dfw .dfw-match {
+  margin-block: 20px;
+  color: var(--muted);
+}
+.dfw-plans {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 264px), 1fr));
+  gap: 18px;
+}
+.dfw-plans article,
+.dfw-state {
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  padding: 26px;
+  background: white;
+  box-shadow: 0 8px 30px #24152008;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.dfw-plans .dfw-chosen {
+  border-color: var(--red);
+  box-shadow:
+    0 0 0 1px var(--red),
+    0 8px 32px #ac203813;
+}
+.dfw-plans h2 {
+  font-size: 1.45rem;
+  letter-spacing: -0.025em;
+}
+.dfw-plans .dfw-price {
+  font-size: 2.15rem;
+  font-weight: 730;
+  letter-spacing: -0.05em;
+  line-height: 1.2;
+}
+.dfw-price small {
+  font-size: 0.92rem;
+  color: var(--muted);
+  font-weight: 500;
+  letter-spacing: normal;
+}
+.dfw-plans ul {
+  display: grid;
+  gap: 9px;
+  color: #475365;
+  list-style: none;
+  padding: 0;
+  font-size: 0.94rem;
+}
+.dfw-plans li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+.dfw-plans li svg {
+  color: #118160;
+  margin-top: 3px;
+}
+.dfw-plans summary {
+  font-weight: 600;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+.dfw-plans details ul {
+  margin-top: 12px;
+}
+.dfw-plan-action {
+  margin-top: auto;
+  display: grid;
+  gap: 12px;
+}
+.dfw-plan-action .dfw-btn {
+  padding: 12px 10px;
+  font-size: 0.91rem;
+}
+.dfw-state {
+  align-items: flex-start;
+}
+.dfw .dfw-sales {
+  color: var(--muted);
+  margin-block: 35px 0;
+}
+
+/* Preserve the document content and keep legal copy legible in every theme. */
+.dfw-policy {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 800px);
+  align-items: start;
+  justify-content: center;
+  gap: 55px;
+  padding-block: 60px;
+}
+.dfw-policy nav {
+  display: flex;
+  flex-direction: column;
+  position: sticky;
+  top: calc(24px + var(--cookie-bar-height, 0px));
+}
+.dfw-policy nav :is(a, button) {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 16px;
+  color: #475365;
+  border-radius: 10px;
+}
+.dfw-policy nav [aria-current] {
+  color: var(--red);
+  background: #f9e7e3;
+}
+.dfw-policy article {
+  color: #364152;
+}
+.dfw-policy h1 {
+  font-size: clamp(2.2rem, 4vw, 3.3rem);
+  margin-bottom: 14px;
+}
+.dfw-policy h2 {
+  font-size: 1.5rem;
+  margin-block: 36px 13px;
+  letter-spacing: -0.025em;
+}
+.dfw-policy h3 {
+  font-size: 1.15rem;
+  margin-block: 22px 8px;
+}
+.dfw-policy article :is(p, li, .text-muted-foreground) {
+  color: #435165;
+  line-height: 1.8;
+}
+.dfw-policy article :is(p, ul, ol) {
+  margin-bottom: 14px;
+}
+.dfw-policy article .bg-muted {
+  background: #efebe5;
+}
+.dfw-policy article .text-primary {
+  color: var(--red);
+}
+@media (max-width: 930px) {
+  .dfw-width {
+    width: calc(100% - 42px);
+  }
+  .dfw-header .dfw-nav {
+    display: none;
+  }
+  .dfw-header button.dfw-menu {
+    display: inline-flex;
+    justify-content: center;
+    width: 44px;
+  }
+  #dfw-mobile-nav {
+    display: grid;
+    gap: 3px;
+    padding: 16px 22px 25px;
+    background: white;
+    box-shadow: 0 18px 24px #26181118;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    width: 100%;
+    overflow: auto;
+    max-height: calc(100dvh - 84px - var(--cookie-bar-height, 0px));
+  }
+  .dfw-header .dfw-width {
+    min-height: 66px;
+  }
+  .dfw-footer .dfw-width {
+    grid-template-columns: 1fr 1fr;
+  }
+  .dfw-footer a:not(.dfw-brand) {
+    padding-block: 10px;
+  }
+  .dfw-policy {
+    display: block;
+    padding-top: 24px;
+  }
+  .dfw-policy nav {
+    position: static;
+    flex-flow: row wrap;
+    margin-bottom: 30px;
+    gap: 5px;
+  }
+  .dfw-policy nav :is(a, button) {
+    padding: 10px;
+  }
+}
+@media (max-width: 760px) {
+  .dfw-header .dfw-start {
+    display: none;
+  }
+  .dfw-brand img {
+    width: 125px;
+    height: 42px;
+  }
+  .dfw-controls {
+    gap: 9px;
+  }
+  .dfw-header .dfw-width {
+    gap: 8px;
+  }
+  .dfw-industry {
+    grid-template-columns: 1fr;
+  }
+  .dfw-industry img {
+    height: clamp(230px, 65vw, 360px);
+  }
+  .dfw-account {
+    grid-template-columns: 100%;
+  }
+  .dfw-account-sheet {
+    width: min(435px, calc(100% - 44px));
+    gap: 30px;
+    padding-block: 20px;
+  }
+  .dfw-account-photo {
+    display: none;
+  }
+  .dfw .dfw-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 14px;
+  }
+  .dfw-filters label {
+    flex: 1 0 120px;
+  }
+  .dfw-filters label:nth-last-child(2) {
+    flex-basis: 60%;
+  }
+  .dfw-filters button {
+    font-size: 0.9rem;
+  }
+}
+@media (max-width: 510px) {
+  .dfw-actions > .dfw-btn {
+    flex: 1 1 100%;
+  }
+  .dfw-footer .dfw-width {
+    gap: 22px 16px;
+  }
+  .dfw-footer .dfw-width > div {
+    grid-column: 1 / -1;
+  }
+  .dfw-footer nav {
+    min-width: 0;
+  }
+}
+@media print {
+  .dfw .dfw-header,
+  .dfw .dfw-footer,
+  .dfw-policy nav,
+  .dfw-skip {
+    display: none;
+  }
+  .dfw,
+  .dfw-policy {
+    display: block;
+    padding: 0;
+    background: #fff;
+    width: 100%;
+  }
+  .dfw-policy h2,
+  .dfw-policy h3 {
+    break-after: avoid;
+  }
+}
