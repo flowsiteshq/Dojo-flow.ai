@@ -242,8 +242,11 @@ export default function KaiCreative() {
         setOutputs([{ src: build(r), name: "Generated image", format, saved: r.savedToLibrary }]);
       }
       setPage(0);
-    } catch {
-      setError("Generation failed. Check your image service and try again. Earlier results are unchanged.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      setError(msg.startsWith("Kai Creative: ") ? msg.slice(14) :
+        msg.startsWith("Let's build this together") ? "Complete the visual direction, audience and message." :
+        "Could not complete the image request. Check your connection and sign-in, then try again.");
     }
   }
   async function modify(id: number, star?: boolean) {
@@ -473,13 +476,13 @@ export default function KaiCreative() {
               <button disabled={!canGenerate} onClick={() => render(true)}>
                 Compare energetic & premium · 2 images
               </button>
-              {status}
             </fieldset>
             <section>
-              <h2>{busy ? "Generating…" : "Image results"}</h2>
+              <h2 aria-live="polite">{busy ? "Generating…" : "Image results"}</h2>
+              {status}
               {!outputs.length ? (
                 <div className="kc-stage">
-                  <ImageIcon size={36} />
+                  {busy ? <p role="status">Creating your artwork…</p> : <ImageIcon size={36} />}
                 </div>
               ) : (
                 outputs.map(o => (

@@ -22,7 +22,7 @@ import { getDb } from "./db";
 import { creativeAssets } from "../drizzle/schema";
 import { eq, desc, and } from "drizzle-orm";
 import {
-  generateImage,
+  generateImage, isGreeting,
   editImage,
   generateWithLogo,
   type ImageSize,
@@ -261,11 +261,12 @@ export const kaiCreativeRouter = router({
       // ALWAYS load brand — context injection enriches the prompt with real business data
       const brand = await getBrandDataForOrg(orgId);
       // Run context injection to enrich prompt with school name, phone, logo, programs
-      const { enrichedPrompt: contextEnrichedPrompt } = await runContextInjection(input.prompt, orgId, true);
+      const card = isGreeting(input.prompt);
+      const contextEnrichedPrompt = card ? input.prompt : (await runContextInjection(input.prompt, orgId, true)).enrichedPrompt;
       // OpenAI creative direction enhancement (non-blocking, runs after system rules)
       let enrichedPrompt = contextEnrichedPrompt;
       try {
-        const aiDirection = await enrichPromptContext(input.prompt, {
+        const aiDirection = card ? null : await enrichPromptContext(input.prompt, {
           schoolName: brand.schoolName ?? "",
           phone: brand.phone ?? null,
           logoUrl: brand.logoUrl ?? null,
@@ -612,7 +613,7 @@ export const kaiCreativeRouter = router({
     .mutation(async ({ ctx, input }) => {
       const orgId = ctx.currentOrganizationId as number;
       const brand = await getBrandDataForOrg(orgId);
-      const { enrichedPrompt: enrichedVarPrompt } = await runContextInjection(input.prompt, orgId, true);
+      const enrichedVarPrompt = isGreeting(input.prompt) ? input.prompt : (await runContextInjection(input.prompt, orgId, true)).enrichedPrompt;
 
       // Resolve auto styles
       const resolvedA = (input.styleA === "auto" || !input.styleA)

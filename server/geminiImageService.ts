@@ -1,35 +1,57 @@
-/**
- * Gemini Image Generation Service
- * Uses @google/genai SDK with imagen-4.0-generate-001 for all operations.
- *
- * All prompts are transformed through kaiPromptEngine.enhancePrompt() before
- * being sent to Gemini — adding layout rules, style presets, program awareness,
- * and brand context injection.
- *
- * NOTE: ai.models.editImage() is Vertex AI only and NOT available via the
- * standard Gemini API key. All three modes (generate, logo branding, edit)
- * use generateImages() with prompt-based context injection instead.
- */
+import { TRPCError } from "@trpc/server";
+import { enhancePrompt, type StylePreset } from "./kaiPromptEngine";
 
-import { GoogleGenAI } from "@google/genai";
-import { enhancePrompt, detectStylePreset, type StylePreset } from "./kaiPromptEngine";
-
-// ── Client ────────────────────────────────────────────────────────────────────
-
-function getClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error("GEMINI_API_KEY is not set");
-  return new GoogleGenAI({ apiKey });
+// The Gemini Developer API accepts image inputs and returns inlineData parts.
+const model = "gemini-3.1-flash-image";
+const endpoint =
+  "https://generativelanguage.googleapis.com/v1beta/models/" + model;
+const messages = {
+  config:
+    "The school’s image service is not configured. Ask an administrator to connect it.",
+  access:
+    "The image provider rejected the school’s API key or access. Ask an administrator to check the key and billing.",
+  quota:
+    "The image provider’s quota or rate limit was reached. Try later or ask an administrator to check the plan.",
+  unavailable: "The image model is unavailable. Try again later or use Design.",
+  timeout: "The image request timed out. Check the library before retrying.",
+  blocked:
+    "The image provider declined this brief. Try a different scene or wording.",
+  invalid:
+    "The provider could not process this request. Check the brief and image format.",
+  empty: "No artwork came back. Try a simpler description or another style.",
+};
+function fail(kind: keyof typeof messages, status?: number): never {
+  console.warn("[KaiCreative] image request", kind, status ?? "-");
+  throw new TRPCError({
+    code: "PRECONDITION_FAILED",
+    message: "Kai Creative: " + messages[kind],
+  });
 }
-
+export async function checkCreativeModel() {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  if (!key) return;
+  try {
+    const r = await fetch(endpoint, {
+      headers: { "x-goog-api-key": key },
+      signal: AbortSignal.timeout(8000),
+    });
+    console.info("[KaiCreative] model lookup", model, r.status);
+  } catch {
+    console.warn("[KaiCreative] model lookup unavailable");
+  }
+}
+export const isGreeting = (prompt: string) =>
+  /\b(?:happy birthday|birthday (?:postcard|card|greeting)|greeting card|thank[ -]you card)\b/i.test(
+    prompt
+  );
 // ── Size → Aspect Ratio map ───────────────────────────────────────────────────
 
 export type ImageSize =
-  | "instagram_post"   // 1:1
-  | "instagram_story"  // 9:16
-  | "facebook_ad"      // 4:5
-  | "flyer"            // 3:4 (portrait)
-  | "website_banner";  // 16:9
+  | "instagram_post" // 1:1
+  | "instagram_story" // 9:16
+  | "facebook_ad" // 4:5
+  | "flyer" // 3:4 (portrait)
+  | "website_banner"; // 16:9
 
 const SIZE_TO_ASPECT: Record<ImageSize, string> = {
   instagram_post: "1:1",
@@ -48,37 +70,86 @@ export interface BrandContext {
   website?: string | null;
   primaryColor?: string | null;
   secondaryColor?: string | null;
-  logoUrl?: string | null;       // URL of uploaded school logo
+  logoUrl?: string | null; // URL of uploaded school logo
   accentColor?: string | null;
   address?: string | null;
 }
 
-// ── Core generateImages call ──────────────────────────────────────────────────
-
 async function callGenerateImages(
   prompt: string,
-  aspectRatio: string
-): Promise<{ imageBase64: string; mimeType: string }> {
-  const ai = getClient();
-
-  const response = await ai.models.generateImages({
-    model: "imagen-4.0-generate-001",
-    prompt,
-    config: {
-      aspectRatio,
-      numberOfImages: 1,
-    },
-  });
-
-  const generated = response.generatedImages?.[0];
-  if (!generated?.image?.imageBytes) {
-    throw new Error("No image returned from Gemini");
+  aspectRatio: string,
+  reference?: { data: string; mimeType: string }
+): Promise<GenerateImageResult> {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  if (!key) fail("config");
+  const parts: (
+    { text: string } | { inlineData: { data: string; mimeType: string } }
+  )[] = [{ text: prompt }];
+  if (reference) {
+    const data = reference.data.replace(
+      /^data:image\/(?:jpeg|png|webp);base64,/i,
+      ""
+    );
+    if (
+      !/^image\/(?:jpeg|png|webp)$/.test(reference.mimeType) ||
+      !data ||
+      data.length > 11200000
+    )
+      fail("invalid");
+    parts.push({ inlineData: { mimeType: reference.mimeType, data } });
   }
-
-  return {
-    imageBase64: generated.image.imageBytes,
-    mimeType: generated.image.mimeType ?? "image/png",
-  };
+  const signal = AbortSignal.timeout(110000);
+  try {
+    const response = await fetch(endpoint + ":generateContent", {
+      method: "POST",
+      signal,
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts }],
+        generationConfig: {
+          responseModalities: ["IMAGE"],
+          imageConfig: { aspectRatio },
+        },
+      }),
+    });
+    if (!response.ok) {
+      const code = response.status;
+      if (code === 429) fail("quota", code);
+      if ([401, 402, 403].includes(code)) fail("access", code);
+      if (code === 400) {
+        const reason = await response.text();
+        if (/api.key|API_KEY|billing|permission/i.test(reason))
+          fail("access", code);
+        fail("invalid", code);
+      }
+      fail("unavailable", code);
+    }
+    const result = await response.json();
+    const candidate = result?.candidates?.[0];
+    if (
+      result?.promptFeedback?.blockReason ||
+      /SAFETY|PROHIBITED|BLOCKLIST|RECITATION|IMAGE_OTHER/.test(
+        candidate?.finishReason ?? ""
+      )
+    )
+      fail("blocked");
+    for (const part of candidate?.content?.parts ?? []) {
+      const image = part.inlineData;
+      if (
+        !part.thought &&
+        typeof image?.data === "string" &&
+        image.data &&
+        /^image\/(png|jpeg|webp)$/.test(image.mimeType)
+      ) {
+        console.info("[KaiCreative] received image", model);
+        return { imageBase64: image.data, mimeType: image.mimeType };
+      }
+    }
+    fail("empty");
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    fail(signal.aborted ? "timeout" : "unavailable");
+  }
 }
 
 // ── Generate image (text → image) ─────────────────────────────────────────────
@@ -96,6 +167,20 @@ export async function generateImage(
 ): Promise<GenerateImageResult> {
   const aspectRatio = SIZE_TO_ASPECT[size];
 
+  if (isGreeting(prompt)) {
+    const greeting = [
+      "Create a polished celebratory greeting card, not an advertisement. Use the requested key message verbatim as the only lettering. No calls to action, contact information or extra copy.",
+      "When depicting children in martial arts, show a friendly supervised, non-contact practice with protective gear.",
+      "Visual style: " +
+        (style === "auto" || !style
+          ? "warm, joyful editorial illustration"
+          : style),
+      "Palette inspiration: " +
+        [brand?.primaryColor, brand?.secondaryColor].filter(Boolean).join(" "),
+      prompt,
+    ].join("\n");
+    return callGenerateImages(greeting, aspectRatio);
+  }
   // Run through the Kai Prompt Engine
   const enhancedPrompt = enhancePrompt({
     userPrompt: prompt,
@@ -116,17 +201,10 @@ export async function generateImage(
     size,
   });
 
-  try {
-    return await callGenerateImages(enhancedPrompt, aspectRatio);
-  } catch (err: any) {
-    const msg = err?.message ?? String(err);
-    throw new Error(`Gemini image generation failed: ${msg}`);
-  }
+  return callGenerateImages(enhancedPrompt, aspectRatio);
 }
 
 // ── Edit image (image + prompt → new image) ───────────────────────────────────
-// NOTE: Vertex AI's editImage() is not available with a standard API key.
-// Instead we use generateImages() with a strong prompt describing the edit.
 
 export interface EditImageResult {
   imageBase64: string;
@@ -167,18 +245,13 @@ Apply the requested changes or style adjustments. Create a new high-quality mark
     size,
   });
 
-  try {
-    return await callGenerateImages(enhancedPrompt, aspectRatio);
-  } catch (err: any) {
-    const msg = err?.message ?? String(err);
-    throw new Error(`Gemini image edit failed: ${msg}`);
-  }
+  return callGenerateImages(enhancedPrompt, aspectRatio, {
+    data: _sourceImageBase64,
+    mimeType: _sourceMimeType,
+  });
 }
 
 // ── Generate with logo (logo + prompt → branded image) ───────────────────────
-// NOTE: Since editImage (Vertex AI) is unavailable, we use generateImages()
-// with a detailed prompt that describes the logo and asks Gemini to incorporate
-// the brand identity into the design.
 
 export async function generateWithLogo(
   prompt: string,
@@ -217,10 +290,8 @@ This is a branded marketing design for ${schoolName}. The school logo has been u
     size,
   });
 
-  try {
-    return await callGenerateImages(enhancedPrompt, aspectRatio);
-  } catch (err: any) {
-    const msg = err?.message ?? String(err);
-    throw new Error(`Gemini logo branding failed: ${msg}`);
-  }
+  return callGenerateImages(enhancedPrompt, aspectRatio, {
+    data: _logoBase64,
+    mimeType: _logoMimeType,
+  });
 }

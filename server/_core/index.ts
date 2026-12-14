@@ -161,6 +161,7 @@ async function startServer() {
 
   // Run startup migrations (alter column types if needed)
   await runStartupMigrations();
+  if (process.env.NODE_ENV === "production") void import("../geminiImageService").then(m => m.checkCreativeModel()).catch(() => console.warn("[KaiCreative] preflight unavailable"));
   try { await (await import('../growthSchema')).ensureGrowthSchema(); }
   catch { console.warn('[Migration] Campaign storage unavailable.'); }
   try { await (await import('../waitQueue')).ensureQueue(); }
