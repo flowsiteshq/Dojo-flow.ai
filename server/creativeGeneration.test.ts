@@ -77,6 +77,7 @@ it("supplies reference image bytes for editing", async () => {
   expect(body.generationConfig.imageConfig.aspectRatio).toBe("9:16");
 });
 it.each([
+  [402, "Google requires payment"],
   [429, "quota"],
   [403, "API key"],
   [404, "unavailable"],

@@ -25,6 +25,7 @@ const formats = {
 } as const;
 type Format = keyof typeof formats;
 type Artwork = { src: string; name: string; format?: string | null; saved?: boolean };
+const birthdayCard: Artwork = { src: "/kai-birthday.webp", name: "Happy Birthday", format: "instagram_post" };
 const styles = {
   auto: "Automatic",
   energetic: "Energetic",
@@ -111,12 +112,16 @@ export default function KaiCreative() {
     setShade(0);
   }
   useEffect(() => {
+    if (new URLSearchParams(location.search).get("template") === "birthday") {
+      edit(birthdayCard);
+      return;
+    }
     const work = location.state?.preloadImage;
     if (work && typeof work.imageUrl === "string") {
       if (Object.hasOwn(formats, work.size)) setFormat(work.size);
       edit({ src: build(work), name: "From Kai" });
     }
-  }, [location.state]);
+  }, [location.state, location.search]);
   useEffect(() => {
     if (tab !== "Design") return;
     let live = true;
@@ -331,6 +336,10 @@ export default function KaiCreative() {
           <div className="kc-grid kc-design">
             <fieldset disabled={busy}>
               <h2>Design studio</h2>
+              {!photo && <button type="button" onClick={() => edit(birthdayCard)}>
+                <img src={birthdayCard.src} width={42} height={42} alt="" style={{borderRadius:6}} />
+                Use birthday card template
+              </button>}
               {size}
               {[false, true].map(mark => (
                 <label className="kc-upload" key={String(mark)}>
@@ -480,7 +489,20 @@ export default function KaiCreative() {
             <section>
               <h2 aria-live="polite">{busy ? "Generating…" : "Image results"}</h2>
               {status}
-              {!outputs.length ? (
+              {error.includes("(402)") && (
+                <div className="kc-actions">
+                  <button onClick={() => go("Design")}>Design without AI</button>
+                  <a href="https://aistudio.google.com/projects" target="_blank" rel="noopener noreferrer">Google AI Studio ↗</a>
+                </div>
+              )}
+              {!busy && /birthday/i.test(prompt+" "+content) && (error || !outputs.length) && (
+                <article>
+                  <p>Birthday template · No AI request needed</p>
+                  <button className="kc-main" onClick={() => edit(birthdayCard)}>Open birthday card in Design</button>
+                  <img src={birthdayCard.src} alt="Birthday card with two young martial artists touching gloves" />
+                </article>
+              )}
+              {!busy && /birthday/i.test(prompt+" "+content) && !outputs.length ? null : !outputs.length ? (
                 <div className="kc-stage">
                   {busy ? <p role="status">Creating your artwork…</p> : <ImageIcon size={36} />}
                 </div>

@@ -8,6 +8,7 @@ const endpoint =
 const messages = {
   config:
     "The school’s image service is not configured. Ask an administrator to connect it.",
+  billing: "Google requires payment for image generation (402). The DojoFlow credit balance is separate. Ask the administrator to check the Gemini project's billing and prepaid balance in Google AI Studio.",
   access:
     "The image provider rejected the school’s API key or access. Ask an administrator to check the key and billing.",
   quota:
@@ -115,7 +116,8 @@ async function callGenerateImages(
     if (!response.ok) {
       const code = response.status;
       if (code === 429) fail("quota", code);
-      if ([401, 402, 403].includes(code)) fail("access", code);
+      if (code === 402) fail("billing", code);
+      if ([401, 403].includes(code)) fail("access", code);
       if (code === 400) {
         const reason = await response.text();
         if (/api.key|API_KEY|billing|permission/i.test(reason))
