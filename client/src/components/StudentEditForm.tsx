@@ -60,7 +60,6 @@ export function StudentEditForm({
       toast({
         title: 'Success',
         description: 'Student information updated successfully',
-        duration: 3000,
       });
       setIsSaving(false);
       onSave?.(data);
@@ -70,7 +69,6 @@ export function StudentEditForm({
         title: 'Error',
         description: error.message || 'Failed to update student',
         variant: 'destructive',
-        duration: 3000,
       });
       setIsSaving(false);
     },
@@ -114,7 +112,6 @@ export function StudentEditForm({
         title: 'Error',
         description: 'Please select an image file',
         variant: 'destructive',
-        duration: 3000,
       });
       return;
     }
@@ -125,7 +122,6 @@ export function StudentEditForm({
         title: 'Error',
         description: 'File size must be less than 5MB',
         variant: 'destructive',
-        duration: 3000,
       });
       return;
     }
@@ -164,12 +160,18 @@ export function StudentEditForm({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const status = formData.status;
+    if (status !== "Active" && status !== "Inactive" && status !== "On Hold") {
+      toast({title:"Choose a valid enrollment status", variant:"destructive"});
+      return;
+    }
     setIsSaving(true);
 
     try {
       await updateStudentMutation.mutateAsync({
         id: studentId,
         ...formData,
+        status,
       });
     } catch (error) {
       console.error('Error saving student:', error);
@@ -391,9 +393,7 @@ export function StudentEditForm({
             >
               <option value="Active">Active</option>
               <option value="Inactive">Inactive</option>
-              <option value="At Risk">At Risk</option>
               <option value="On Hold">On Hold</option>
-              <option value="Trial">Trial</option>
             </select>
           </div>
         </CardContent>

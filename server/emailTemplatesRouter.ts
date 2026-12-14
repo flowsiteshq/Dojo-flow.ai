@@ -1,6 +1,7 @@
-import { router, protectedProcedure } from './_core/trpc';
+import { router } from './_core/trpc';
 import { z } from 'zod';
-import { getDb } from './db';
+import { schoolReader, schoolManager } from './schoolManagement';
+import { TRPCError } from '@trpc/server';
 import { emailTemplates, emailTemplateRevisions } from '../drizzle/schema';
 import { eq, and, desc } from 'drizzle-orm';
 import { defaultEmailTemplates, replaceVariables, extractVariables, validateVariables } from './lib/defaultEmailTemplates';
@@ -21,15 +22,15 @@ export const emailTemplatesRouter = router({
    * List all templates for the current organization
    * Returns both custom templates and available default templates
    */
-  list: protectedProcedure
+  list: schoolReader
     .input(z.object({
       category: z.string().optional(),
     }).optional())
     .query(async ({ ctx, input }) => {
-      const orgId = ctx.user.activeOrgId;
+      const orgId = ctx.access.org;
       
       // Get organization's custom templates
-      const db = await getDb();
+      const db = ctx.access.db;
       const customTemplates = await db
         .select()
         .from(emailTemplates)
@@ -75,17 +76,17 @@ export const emailTemplatesRouter = router({
   /**
    * Get a specific template by ID or type
    */
-  get: protectedProcedure
+  get: schoolReader
     .input(z.object({
       id: z.number().optional(),
       templateType: z.string().optional(),
     }))
     .query(async ({ ctx, input }) => {
-      const orgId = ctx.user.activeOrgId;
+      const orgId = ctx.access.org;
       
       if (input.id) {
         // Get by ID
-        const db = await getDb();
+        const db = ctx.access.db;
         const template = await db
           .select()
           .from(emailTemplates)
@@ -100,7 +101,7 @@ export const emailTemplatesRouter = router({
       
       if (input.templateType) {
         // Try to find custom template first
-        const db = await getDb();
+        const db = ctx.access.db;
         const customTemplate = await db
           .select()
           .from(emailTemplates)
@@ -146,7 +147,7 @@ export const emailTemplatesRouter = router({
    * Create or update a template
    * Automatically creates a revision entry
    */
-  update: protectedProcedure
+  update: schoolManager
     .input(z.object({
       id: z.number().optional(), // If provided, update existing; otherwise create new
       templateType: z.string(),
@@ -158,9 +159,9 @@ export const emailTemplatesRouter = router({
       changeNote: z.string().optional(),
     }))
     .mutation(async ({ ctx, input }) => {
-      const orgId = ctx.user.activeOrgId;
+      const orgId = ctx.access.org;
       const userId = ctx.user.id;
-      const db = await getDb();
+      const db = ctx.access.db;
       
       // Validate variables in template
       const subjectVars = extractVariables(input.subject);
@@ -185,6 +186,9 @@ export const emailTemplatesRouter = router({
       let version = 1;
       
       if (input.id) {
+        const [owned] = await db.select({id:emailTemplates.id}).from(emailTemplates)
+          .where(and(eq(emailTemplates.id,input.id),eq(emailTemplates.orgId,orgId))).limit(1);
+        if (!owned) throw new TRPCError({code:"NOT_FOUND",message:"Template not found."});
         // Update existing template
         await db
           .update(emailTemplates)
@@ -210,7 +214,7 @@ export const emailTemplatesRouter = router({
         version = latestRevision.length > 0 ? latestRevision[0].version + 1 : 1;
       } else {
         // Create new template
-        const result = await db.insert(emailTemplates).values(templateData);
+        const [result] = await db.insert(emailTemplates).values(templateData);
         templateId = Number(result.insertId);
       }
       
@@ -239,13 +243,13 @@ export const emailTemplatesRouter = router({
   /**
    * Get revision history for a template
    */
-  getRevisions: protectedProcedure
+  getRevisions: schoolReader
     .input(z.object({
       templateId: z.number(),
     }))
     .query(async ({ ctx, input }) => {
-      const orgId = ctx.user.activeOrgId;
-      const db = await getDb();
+      const orgId = ctx.access.org;
+      const db = ctx.access.db;
       
       // Verify template belongs to this organization
       const template = await db
@@ -274,15 +278,15 @@ export const emailTemplatesRouter = router({
   /**
    * Revert template to a specific version
    */
-  revertToVersion: protectedProcedure
+  revertToVersion: schoolManager
     .input(z.object({
       templateId: z.number(),
       version: z.number(),
     }))
     .mutation(async ({ ctx, input }) => {
-      const orgId = ctx.user.activeOrgId;
+      const orgId = ctx.access.org;
       const userId = ctx.user.id;
-      const db = await getDb();
+      const db = ctx.access.db;
       
       // Verify template belongs to this organization
       const template = await db
@@ -360,13 +364,13 @@ export const emailTemplatesRouter = router({
   /**
    * Revert template to default (system template)
    */
-  revertToDefault: protectedProcedure
+  revertToDefault: schoolManager
     .input(z.object({
       templateType: z.string(),
     }))
     .mutation(async ({ ctx, input }) => {
-      const orgId = ctx.user.activeOrgId;
-      const db = await getDb();
+      const orgId = ctx.access.org;
+      const db = ctx.access.db;
       
       // Find the default template
       const defaultTemplate = defaultEmailTemplates.find(
@@ -397,13 +401,13 @@ export const emailTemplatesRouter = router({
    * Preview template with sample data
    * Renders the template with provided sample data
    */
-  preview: protectedProcedure
+  preview: schoolReader
     .input(z.object({
       templateId: z.number().optional(),
       templateType: z.string().optional(),
       subject: z.string().optional(),
       bodyHtml: z.string().optional(),
-      sampleData: z.record(z.any()),
+      sampleData: z.record(z.string(), z.unknown()),
     }))
     .mutation(async ({ ctx, input }) => {
       let subject = input.subject;
@@ -411,8 +415,8 @@ export const emailTemplatesRouter = router({
       
       // If templateId or templateType provided, fetch template
       if (input.templateId || input.templateType) {
-        const orgId = ctx.user.activeOrgId;
-        const db = await getDb();
+        const orgId = ctx.access.org;
+        const db = ctx.access.db;
         
         let template;
         
@@ -494,11 +498,11 @@ export const emailTemplatesRouter = router({
    * Validate template variables
    * Returns missing variables and warnings for unknown variables
    */
-  validateTemplate: protectedProcedure
+  validateTemplate: schoolReader
     .input(z.object({
       subject: z.string(),
       bodyHtml: z.string(),
-      sampleData: z.record(z.any()).optional(),
+      sampleData: z.record(z.string(), z.unknown()).optional(),
     }))
     .mutation(async ({ input }) => {
       const subjectVars = extractVariables(input.subject);
@@ -535,16 +539,16 @@ export const emailTemplatesRouter = router({
    * Send test email
    * Rate limited to 3 emails per 10 minutes per user
    */
-  sendTest: protectedProcedure
+  sendTest: schoolManager
     .input(z.object({
       recipientEmail: z.string().email(),
       subject: z.string(),
       bodyHtml: z.string(),
-      sampleData: z.record(z.any()),
+      sampleData: z.record(z.string(), z.unknown()),
     }))
     .mutation(async ({ ctx, input }) => {
       const userId = ctx.user.id;
-      const orgId = ctx.user.activeOrgId;
+      const orgId = ctx.access.org;
       
       // TODO: Implement rate limiting (3 per 10 minutes)
       // For now, we'll just log and proceed

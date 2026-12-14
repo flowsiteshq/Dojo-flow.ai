@@ -1,4 +1,5 @@
-import { protectedProcedure, router } from "./_core/trpc.js";
+import { router } from "./_core/trpc.js";
+import { schoolManager } from "./schoolManagement";
 import { TRPCError } from "@trpc/server";
 import { getDb } from "./db.js";
 import { organizations } from "../drizzle/schema.js";
@@ -24,9 +25,12 @@ export const setupModeRouter = router({
   /**
    * Get current onboarding status and progress for an organization
    */
-  getStatus: protectedProcedure
+  getStatus: schoolManager
     .input(z.object({ organizationId: z.number() }))
     .query(async ({ input, ctx }) => {
+      if (ctx.currentOrganizationId !== input.organizationId) {
+        throw new TRPCError({code:"FORBIDDEN",message:"Select this school first."});
+      }
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
 
@@ -40,10 +44,6 @@ export const setupModeRouter = router({
         throw new TRPCError({ code: "NOT_FOUND", message: "Organization not found" });
       }
 
-      // Verify user has access to this organization
-      if (ctx.user?.organizationId !== input.organizationId && ctx.user?.role !== "admin") {
-        throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
-      }
 
       return {
         status: org.onboardingStatus,
@@ -57,15 +57,18 @@ export const setupModeRouter = router({
    * Save progress for a specific onboarding step
    * Auto-increments to next step on success
    */
-  saveStep: protectedProcedure
+  saveStep: schoolManager
     .input(
       z.object({
         organizationId: z.number(),
         step: z.number().min(1).max(8),
-        data: z.record(z.any()),
+        data: z.record(z.string(),z.unknown()),
       })
     )
     .mutation(async ({ input, ctx }) => {
+      if (ctx.currentOrganizationId !== input.organizationId) {
+        throw new TRPCError({code:"FORBIDDEN",message:"Select this school first."});
+      }
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
 
@@ -79,10 +82,6 @@ export const setupModeRouter = router({
         throw new TRPCError({ code: "NOT_FOUND", message: "Organization not found" });
       }
 
-      // Verify user has access
-      if (ctx.user?.organizationId !== input.organizationId && ctx.user?.role !== "admin") {
-        throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
-      }
 
       // Parse existing checklist
       const checklist = org.onboardingChecklist ? JSON.parse(org.onboardingChecklist) : {};
@@ -119,9 +118,12 @@ export const setupModeRouter = router({
   /**
    * Skip setup (allows dashboard access with reminder banner)
    */
-  skipSetup: protectedProcedure
+  skipSetup: schoolManager
     .input(z.object({ organizationId: z.number() }))
     .mutation(async ({ input, ctx }) => {
+      if (ctx.currentOrganizationId !== input.organizationId) {
+        throw new TRPCError({code:"FORBIDDEN",message:"Select this school first."});
+      }
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
 
@@ -135,10 +137,6 @@ export const setupModeRouter = router({
         throw new TRPCError({ code: "NOT_FOUND", message: "Organization not found" });
       }
 
-      // Verify user has access
-      if (ctx.user?.organizationId !== input.organizationId && ctx.user?.role !== "admin") {
-        throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
-      }
 
       // Update status to skipped
       await db
@@ -154,9 +152,12 @@ export const setupModeRouter = router({
   /**
    * Complete setup (mark as fully completed)
    */
-  completeSetup: protectedProcedure
+  completeSetup: schoolManager
     .input(z.object({ organizationId: z.number() }))
     .mutation(async ({ input, ctx }) => {
+      if (ctx.currentOrganizationId !== input.organizationId) {
+        throw new TRPCError({code:"FORBIDDEN",message:"Select this school first."});
+      }
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
 
@@ -170,10 +171,6 @@ export const setupModeRouter = router({
         throw new TRPCError({ code: "NOT_FOUND", message: "Organization not found" });
       }
 
-      // Verify user has access
-      if (ctx.user?.organizationId !== input.organizationId && ctx.user?.role !== "admin") {
-        throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
-      }
 
       // Update status to completed
       await db
@@ -191,9 +188,12 @@ export const setupModeRouter = router({
   /**
    * Resume setup at the last step
    */
-  resumeSetup: protectedProcedure
+  resumeSetup: schoolManager
     .input(z.object({ organizationId: z.number() }))
     .query(async ({ input, ctx }) => {
+      if (ctx.currentOrganizationId !== input.organizationId) {
+        throw new TRPCError({code:"FORBIDDEN",message:"Select this school first."});
+      }
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database not available" });
 
@@ -207,10 +207,6 @@ export const setupModeRouter = router({
         throw new TRPCError({ code: "NOT_FOUND", message: "Organization not found" });
       }
 
-      // Verify user has access
-      if (ctx.user?.organizationId !== input.organizationId && ctx.user?.role !== "admin") {
-        throw new TRPCError({ code: "FORBIDDEN", message: "Access denied" });
-      }
 
       const checklist = org.onboardingChecklist ? JSON.parse(org.onboardingChecklist) : {};
 

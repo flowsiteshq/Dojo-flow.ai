@@ -16,6 +16,9 @@ function fixture() {
  insert into class_booking_rules values(11,1,1,25);
  create table students(id integer primary key,organizationId,status);
  insert into students values (1,1,'Active'),(2,1,'Active'),(3,1,'Active'),(4,2,'Active'),(5,1,'Inactive');
+ alter table students add dateOfBirth text; alter table students add beltRank text; alter table students add program text;
+ create table student_tuition(id integer primary key,studentId,amount,dueDate,paidDate,status);
+ create table class_booking_limits(classId integer primary key, organizationId,minAge,maxAge,program,belt,clearTuition);
  create table class_wait_queue(id integer primary key autoincrement,organizationId,classId,studentId,createdAt);
  create table class_enrollments(id integer primary key autoincrement,studentId,classId,smsRemindersEnabled,status,createdAt,updatedAt);
  create table student_messages(id integer primary key,studentId,senderType,senderId,senderName,subject,content,isRead,parentMessageId,priority,readAt,createdAt,updatedAt);
@@ -95,4 +98,69 @@ test("rolls back enrollment if notification fails", async () => {
   sql.exec("drop table student_messages");
   await expect(act(1, "book")).rejects.toThrow();
   expect((await view(1)).available).toBe(1);
+});
+test("applies age, program, rank and overdue checks to enrollment and waitlisting", async () => {
+  const { view, act, sql } = fixture();
+  sql.exec(
+    "insert into class_booking_limits values(11,1,6,12,'Karate','White',1)"
+  );
+  expect((await view(1)).restriction).toMatch(/birth date/);
+  await expect(act(1, "book")).rejects.toThrow(/birth date/);
+  const year = new Date().getUTCFullYear();
+  sql.exec("update students set dateOfBirth='" + (year - 13) + "-01-01'");
+  await expect(act(1, "book")).rejects.toThrow(/Maximum/);
+  sql.exec("update students set dateOfBirth='" + (year - 6) + "-01-01'");
+  await expect(act(1, "book")).rejects.toThrow(/Program/);
+  sql.exec("update students set program=' karate '");
+  await expect(act(1, "book")).rejects.toThrow(/Belt/);
+  sql.exec(
+    "update students set beltRank='white';insert into student_tuition values(34,2,500,'2000-01-01',null,'pending')"
+  );
+  await act(1, "book");
+  expect((await view(2)).restriction).toMatch(/tuition/);
+  await expect(act(2, "wait")).rejects.toThrow(/tuition/);
+  sql.exec("update student_tuition set status='paid'");
+  await act(2, "wait");
+});
+test("rechecks the queue and allows cancellation and departure after eligibility changes", async () => {
+  const { view, act, sql } = fixture();
+  await act(1, "book");
+  await act(2, "wait");
+  await act(3, "wait");
+  sql.exec(
+    "insert into class_booking_limits values(11,1,null,null,null,'Blue',0);update students set beltRank='Blue' where id=3"
+  );
+  await act(1, "cancel", 1);
+  expect((await view(3)).booked).toBe(2);
+  expect((await view(2)).waiting).toBe(1);
+  await act(2, "leave", 1);
+});
+
+test("blocks the old shared wizard even for administrators, before querying", async () => {
+  const { setupWizardRouter } = await import("./setupWizardRouter");
+  const { setupModeRouter } = await import("./setupModeRouter");
+  const { emailTemplatesRouter } = await import("./emailTemplatesRouter");
+  const ctx = {
+    user: { id: 1 },
+    currentOrganizationId: 1,
+    organizationRole: "owner",
+    db: {},
+  };
+  await expect(
+    setupWizardRouter.createCaller(ctx).getBrand()
+  ).rejects.toMatchObject({
+    code: "FORBIDDEN",
+    message: expect.stringContaining("/setup-wizard"),
+  });
+  await expect(
+    setupWizardRouter.createCaller(ctx).completeSetup()
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(
+    setupModeRouter.createCaller(ctx).getStatus({ organizationId: 2 })
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(
+    emailTemplatesRouter
+      .createCaller({ ...ctx, organizationRole: "read_only" })
+      .revertToDefault({ templateType: "welcome" })
+  ).rejects.toMatchObject({ code: "FORBIDDEN" });
 });

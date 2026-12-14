@@ -28,7 +28,7 @@ function generateKickboxingSpots(
   spotType: "bag" | "mat" | "rank_position";
   isAvailable: number;
 }> {
-  const spots = [];
+  const spots: ReturnType<typeof generateStationsForLayout> = [];
   
   // Calculate how many bags fit with spacing
   // Assume each bag needs 4ft width + spacing
@@ -76,7 +76,7 @@ function generateYogaSpots(
   spotType: "bag" | "mat" | "rank_position";
   isAvailable: number;
 }> {
-  const spots = [];
+  const spots: ReturnType<typeof generateStationsForLayout> = [];
   
   const matWidth = 3;
   const matLength = 6;
@@ -121,7 +121,7 @@ function generateKarateSpots(
   spotType: "bag" | "mat" | "rank_position";
   isAvailable: number;
 }> {
-  const spots = [];
+  const spots: ReturnType<typeof generateStationsForLayout> = [];
   
   const positionWidth = 2.5;
   const positionsPerRow = Math.floor(widthFeet / (positionWidth + safetySpacing));
@@ -264,7 +264,7 @@ export const floorPlansRouter = router({
       const [insert]=await tx.insert(floorPlans).values({roomName:input.roomName,lengthFeet:input.lengthFeet,widthFeet:input.widthFeet,squareFeet:input.lengthFeet*input.widthFeet,templateType:input.templateType,locationId:input.locationId,safetySpacingFeet:spacing,matRotation:input.matRotation||"horizontal",notes:input.notes||null,bagsInstalled:input.templateType==="kickboxing_bags"?count:0,maxCapacity:cap.maxCapacity,defaultLayout:"grid"});
       const id=Number(insert.insertId);
       const kind=input.templateType==="kickboxing_bags"?"bag":input.templateType==="yoga_grid"?"mat":"rank_position";
-      if(positions.length)await tx.insert(floorPlanSpots).values(positions.map((p,i)=>({floorPlanId:id,spotNumber:i+1,spotLabel:`${kind==="bag"?"Bag":"Station"} ${i+1}`,positionX:p.x,positionY:p.y,spotType:kind,isAvailable:1})));
+      if(positions.length)await tx.insert(floorPlanSpots).values(positions.map<typeof floorPlanSpots.$inferInsert>((p,i)=>({floorPlanId:id,spotNumber:i+1,spotLabel:`${kind==="bag"?"Bag":"Station"} ${i+1}`,positionX:p.x,positionY:p.y,spotType:kind,isAvailable:1})));
       const [plan]=await tx.select().from(floorPlans).where(eq(floorPlans.id,id));
       const spots=await tx.select().from(floorPlanSpots).where(eq(floorPlanSpots.floorPlanId,id));
       return {...plan,spots};
@@ -655,7 +655,7 @@ function generateStationsForLayout(
   spotType: "bag" | "mat" | "rank_position";
   isAvailable: number;
 }> {
-  const spots = [];
+  const spots: ReturnType<typeof generateStationsForLayout> = [];
   const padding = 10; // 10% padding from walls
   const usableWidth = 100 - 2 * padding;
   const usableLength = 100 - 2 * padding - 10; // Extra space for stage

@@ -8,7 +8,11 @@ import {
   organizations,
   studentMessages,
 } from "../drizzle/schema";
-import { bookingRules as rules, waitQueue as queue } from "./waitQueue";
+import {
+  bookingLimits,
+  bookingRules as rules,
+  waitQueue as queue,
+} from "./waitQueue";
 import type { TrpcContext } from "./_core/context";
 import { schoolManager, schoolReader } from "./schoolManagement";
 import { schoolDate } from "./kaiOverview";
@@ -67,6 +71,87 @@ export function openSeries(
     (!course.end || course.end >= day)
   );
 }
+const age = z.number().int().min(0).max(125).nullable();
+const limitsInput = z
+  .object({
+    minAge: age,
+    maxAge: age,
+    program: z.string().trim().max(100),
+    belt: z.string().trim().max(100),
+    clearTuition: z.boolean(),
+  })
+  .refine(
+    l => l.minAge === null || l.maxAge === null || l.minAge <= l.maxAge,
+    "Check the age range."
+  );
+const limitFields = {
+  minAge: bookingLimits.minAge,
+  maxAge: bookingLimits.maxAge,
+  program: bookingLimits.program,
+  belt: bookingLimits.belt,
+  clearTuition: bookingLimits.clearTuition,
+};
+const limitKey = (org: number, c: number) =>
+  and(eq(bookingLimits.organizationId, org), eq(bookingLimits.classId, c));
+async function limitsFor(db: DB | Tx, org: number, c: number) {
+  const [row] = await db
+    .select(limitFields)
+    .from(bookingLimits)
+    .where(limitKey(org, c));
+  return row;
+}
+const memberFields = (day: string) => ({
+  status: students.status,
+  dob: sql<string | null>`date_format(${students.dateOfBirth},'%Y-%m-%d')`,
+  belt: students.beltRank,
+  program: students.program,
+  pastDue:
+    sql<number>`exists(select 1 from student_tuition t where t.studentId=students.id and t.amount>0 and t.paidDate is null and (t.status='overdue' or (t.status='pending' and t.dueDate<${day})))`.mapWith(
+      Number
+    ),
+});
+type Member = {
+  status: string;
+  dob: string | null;
+  belt: string | null;
+  program: string | null;
+  pastDue: number;
+};
+type Limits = {
+  minAge: number | null;
+  maxAge: number | null;
+  program: string | null;
+  belt: string | null;
+  clearTuition: number | null;
+};
+function restriction(m: Member, l: Limits | undefined, day: string) {
+  if (m.status !== "Active") return "An active membership is required.";
+  if (!l) return null;
+  if (l.minAge != null || l.maxAge != null) {
+    const dob = m.dob;
+    if (
+      !dob ||
+      dob > day ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(dob) ||
+      !Number.isFinite(Date.parse(dob)) ||
+      new Date(dob).toISOString().slice(0, 10) !== dob
+    )
+      return "Ask the school to verify your birth date.";
+    const years =
+      Number(day.slice(0, 4)) -
+      Number(dob.slice(0, 4)) -
+      Number(day.slice(5) < dob.slice(5));
+    if (l.minAge != null && years < l.minAge) return "Minimum age: " + l.minAge;
+    if (l.maxAge != null && years > l.maxAge) return "Maximum age: " + l.maxAge;
+  }
+  if (l.program && l.program.toLowerCase() !== m.program?.trim().toLowerCase())
+    return "Program required: " + l.program;
+  if (l.belt && l.belt.toLowerCase() !== m.belt?.trim().toLowerCase())
+    return "Belt required: " + l.belt;
+  if (l.clearTuition && m.pastDue)
+    return "Contact the school about your tuition balance.";
+  return null;
+}
 export const bookingSetting = schoolReader
   .input(classKey)
   .query(async ({ ctx, input }) => {
@@ -75,10 +160,16 @@ export const bookingSetting = schoolReader
       .select()
       .from(rules)
       .where(ruleKey(org, input.classId));
-    return { enabled: !!rule?.enabled, canManage };
+    return {
+      enabled: !!rule?.enabled,
+      canManage,
+      limits: await limitsFor(db, org, input.classId),
+    };
   });
 export const setBooking = schoolManager
-  .input(classKey.extend({ enabled: z.boolean() }))
+  .input(
+    classKey.extend({ enabled: z.boolean(), limits: limitsInput.optional() })
+  )
   .mutation(async ({ ctx, input }) => {
     const { db, org } = ctx.access;
     return db.transaction(async tx => {
@@ -89,15 +180,29 @@ export const setBooking = schoolManager
           fail(
             "Only current or upcoming recurring classes can open for booking."
           );
+        const [prior] = await tx
+          .select()
+          .from(rules)
+          .where(ruleKey(org, course.id));
         const [queued] = await tx
           .select({ id: queue.id })
           .from(queue)
           .where(queueKey(org, course.id))
           .limit(1);
-        if (queued)
+        if (queued && !prior?.enabled)
           fail(
             "Resolve the existing waitlist before enabling automatic admission."
           );
+      }
+      if (input.limits) {
+        const values = {
+          ...input.limits,
+          clearTuition: Number(input.limits.clearTuition),
+        };
+        await tx
+          .insert(bookingLimits)
+          .values({ ...values, classId: course.id, organizationId: org })
+          .onDuplicateKeyUpdate({ set: values });
       }
       await tx
         .insert(rules)
@@ -109,9 +214,15 @@ export const setBooking = schoolManager
 
 export async function catalog(db: DB, org: number, student: number) {
   const day = await today(db, org);
+  const [member] = await db
+    .select(memberFields(day))
+    .from(students)
+    .where(and(eq(students.id, student), eq(students.organizationId, org)));
+  if (!member) return [];
   const rows = await db
     .select({
       ...fields,
+      limits: limitFields,
       booked: sql<
         number | null
       >`(select min(e.id) from class_enrollments e where e.classId=${classes.id} and e.studentId=${student} and e.status='active')`,
@@ -132,11 +243,19 @@ export async function catalog(db: DB, org: number, student: number) {
         eq(rules.enabled, 1)
       )
     )
+    .leftJoin(
+      bookingLimits,
+      and(
+        eq(bookingLimits.classId, classes.id),
+        eq(bookingLimits.organizationId, org)
+      )
+    )
     .where(scope(org))
     .orderBy(classes.name);
   return rows
     .filter(r => openSeries(r, day))
-    .map(({ taken, ...r }) => ({
+    .map(({ taken, limits, ...r }) => ({
+      restriction: restriction(member, limits ?? undefined, day),
       ...r,
       available: Math.max(0, r.capacity - taken),
     }));
@@ -149,24 +268,20 @@ async function enroll(
   staffId: number,
   promoted: boolean
 ) {
-  await tx
-    .insert(seats)
-    .values({
-      studentId,
-      classId: course.id,
-      status: "active",
-      smsRemindersEnabled: 0,
-    });
-  await tx
-    .insert(studentMessages)
-    .values({
-      studentId,
-      senderType: "staff",
-      senderId: staffId,
-      senderName: "Class scheduling",
-      subject: promoted ? "Your waitlist spot opened" : "Enrollment confirmed",
-      content: `You’re enrolled in ${course.name}. Check Schedule for meeting times.`,
-    });
+  await tx.insert(seats).values({
+    studentId,
+    classId: course.id,
+    status: "active",
+    smsRemindersEnabled: 0,
+  });
+  await tx.insert(studentMessages).values({
+    studentId,
+    senderType: "staff",
+    senderId: staffId,
+    senderName: "Class scheduling",
+    subject: promoted ? "Your waitlist spot opened" : "Enrollment confirmed",
+    content: `You’re enrolled in ${course.name}. Check Schedule for meeting times.`,
+  });
 }
 async function recount(tx: Tx, org: number, c: number) {
   const [row] = await tx.select({ n: count() }).from(seats).where(active(c));
@@ -184,11 +299,13 @@ export async function fillSeats(tx: Tx, org: number, c: number) {
     .select(fields)
     .from(classes)
     .where(and(scope(org), eq(classes.id, c)));
-  if (!course || !openSeries(course, await today(tx, org))) return 0;
+  const day = await today(tx, org);
+  if (!course || !openSeries(course, day)) return 0;
   const taken = await recount(tx, org, c);
   if (taken >= course.capacity) return 0;
-  const next = await tx
-    .select({ id: queue.id, student: queue.studentId })
+  const limits = await limitsFor(tx, org, c);
+  const candidates = await tx
+    .select({ id: queue.id, student: queue.studentId, ...memberFields(day) })
     .from(queue)
     .innerJoin(
       students,
@@ -201,8 +318,10 @@ export async function fillSeats(tx: Tx, org: number, c: number) {
     .leftJoin(seats, and(eq(seats.studentId, queue.studentId), active(c)))
     .where(and(queueKey(org, c), isNull(seats.id)))
     .orderBy(asc(queue.id))
-    .limit(course.capacity - taken)
     .for("update");
+  const next = candidates
+    .filter(row => !restriction(row, limits, day))
+    .slice(0, course.capacity - taken);
   for (const row of next) {
     await enroll(tx, course, row.student, rule.staffId, true);
     await tx.delete(queue).where(and(queueKey(org, c), eq(queue.id, row.id)));
@@ -225,13 +344,14 @@ export async function changeBooking(
   return db.transaction(async tx => {
     const c = input.classId,
       course = await lock(tx, org, c);
+    const day = await today(tx, org);
     const [member] = await tx
-      .select({ status: students.status })
+      .select(memberFields(day))
       .from(students)
       .where(and(eq(students.id, student), eq(students.organizationId, org)))
       .for("share");
     const [rule] = await tx.select().from(rules).where(ruleKey(org, c));
-    if (!member || !rule?.enabled || !openSeries(course, await today(tx, org)))
+    if (!member || !rule?.enabled || !openSeries(course, day))
       return fail("Online booking is closed. Contact the school.");
     const mine = and(active(c), eq(seats.studentId, student));
     if (input.action === "cancel") {
@@ -253,7 +373,8 @@ export async function changeBooking(
         fail("Your waitlist status changed. Check your schedule.");
       return "Left the waitlist.";
     }
-    if (member.status !== "Active") fail("An active membership is required.");
+    const reason = restriction(member, await limitsFor(tx, org, c), day);
+    if (reason) fail(reason);
     const [existing] = await tx
       .select({ id: seats.id })
       .from(seats)

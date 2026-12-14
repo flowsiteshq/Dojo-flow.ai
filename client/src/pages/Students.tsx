@@ -62,10 +62,10 @@ interface Student {
   phone?: string | null;
   status: 'Active' | 'Inactive' | 'On Hold' | 'At Risk' | string;
   beltRank?: string | null;
-  program?: string;
+  program?: string | null;
   photoUrl?: string | null;
-  latitude?: string | number;
-  longitude?: string | number;
+  latitude?: string | number | null;
+  longitude?: string | number | null;
   createdAt?: string;
   address?: string;
   dateOfBirth?: string | null;
@@ -370,7 +370,7 @@ function StudentsDashboard() {
                     {/* Student Name & Avatar */}
                     <div className="col-span-3 flex items-center gap-3">
                       <Avatar className="w-10 h-10 ring-2 ring-white/10">
-                        <AvatarImage src={student.photoUrl} />
+                        <AvatarImage src={student.photoUrl ?? undefined} />
                         <AvatarFallback>{`${student.firstName?.charAt(0) || ''}${student.lastName?.charAt(0) || ''}`}</AvatarFallback>
                       </Avatar>
                     <div>
@@ -384,7 +384,7 @@ function StudentsDashboard() {
                       <Badge className={cn('text-xs', STATUS_COLORS[student.status] || STATUS_COLORS['Active'])}>
                         {student.status}
                       </Badge>
-                      {statusFilter === 'At Risk' && student.status === 'At Risk' && (
+                      {statusFilter === 'At Risk' && student.atRisk && (
                         <div className="flex gap-1 mt-1 flex-wrap">
                           {AT_RISK_REASONS.slice(0, 2).map((reason, idx) => (
                             <Badge key={idx} variant="outline" className={cn('text-xs', reason.color)}>
@@ -453,13 +453,12 @@ function StudentsDashboard() {
                       phone={student.phone || undefined}
                       beltRank={student.beltRank || 'White Belt'}
                       status={(student.status as any) || 'Active' as 'Active' | 'Inactive' | 'On Hold'}
-                      program={student.program}
-                      photoUrl={student.photoUrl}
+                      program={student.program ?? undefined}
+                      photoUrl={student.photoUrl ?? undefined}
                       lastCheckIn={student.createdAt ? `Joined ${new Date(student.createdAt).toLocaleDateString()}` : undefined}
                       attendanceStreak={0}
-                      progressToNextBelt={Math.floor(Math.random() * 100)}
                       indicators={{
-                        atRisk: student.status === 'At Risk',
+                        atRisk: student.atRisk,
                       }}
                       onCall={() => console.log('Call', student.id)}
                       onText={() => console.log('Text', student.id)}
@@ -527,7 +526,7 @@ function StudentsDashboard() {
                 </CardContent>
               </Card>
             ) : (
-              <StudentMap students={students} />
+              <StudentMap students={students.map(s=>({...s,program:s.program??undefined,photoUrl:s.photoUrl??undefined,latitude:s.latitude??undefined,longitude:s.longitude??undefined}))} />
             )}
           </TabsContent>
 
@@ -596,16 +595,6 @@ function StudentsDashboard() {
       <StudentNotesDrawer
         studentId={selectedStudent?.id || 0}
         studentName={`${selectedStudent?.firstName} ${selectedStudent?.lastName}`}
-        studentData={{
-          firstName: selectedStudent?.firstName || undefined,
-          lastName: selectedStudent?.lastName || undefined,
-          beltRank: selectedStudent?.beltRank || undefined,
-          program: selectedStudent?.program || undefined,
-          status: selectedStudent?.status || undefined,
-          photoUrl: selectedStudent?.photoUrl || undefined,
-          attendancePercentage: 0,
-          lastAttended: 'Never',
-        }}
         isOpen={showDrawer && !!selectedStudent}
         onClose={handleCloseDrawer}
       />

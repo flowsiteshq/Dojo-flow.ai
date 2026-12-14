@@ -1,6 +1,14 @@
 import { z } from "zod";
-import { protectedProcedure, publicProcedure, router } from "./_core/trpc";
+import { router } from "./_core/trpc";
 import { TRPCError } from "@trpc/server";
+import { schoolManager } from "./schoolManagement";
+
+// The superseded wizard reads singleton settings and removed import tables.
+// Never run these handlers against a multi-school database. Keep the route
+// contracts for old clients and return an actionable migration message.
+const legacySetup = schoolManager.use(() => {
+  throw new TRPCError({code:"FORBIDDEN",message:"This setup wizard has been retired. Open School setup at /setup-wizard."});
+});
 
 /**
  * Setup Wizard Router - 8-Step Configuration
@@ -8,7 +16,7 @@ import { TRPCError } from "@trpc/server";
  */
 export const setupWizardRouter = router({
   // Step 1: Industry & Template
-  getIndustry: publicProcedure.query(async () => {
+  getIndustry: legacySetup.query(async () => {
     const { getDb } = await import("./db");
     const { dojoSettings } = await import("../drizzle/schema");
     
@@ -32,7 +40,7 @@ export const setupWizardRouter = router({
     };
   }),
   
-  updateIndustry: publicProcedure
+  updateIndustry: legacySetup
     .input(z.object({
       industry: z.enum(["martial_arts", "fitness", "yoga", "pilates", "other"]),
       businessModel: z.enum(["inside_gym", "standalone", "mobile", "online_hybrid"]),
@@ -67,7 +75,7 @@ export const setupWizardRouter = router({
     }),
   
   // Step 2: Business Basics & Brand Identity
-  getBrand: publicProcedure.query(async () => {
+  getBrand: legacySetup.query(async () => {
     const { getDb } = await import("./db");
     const { dojoSettings } = await import("../drizzle/schema");
     
@@ -105,7 +113,7 @@ export const setupWizardRouter = router({
     };
   }),
   
-  updateBrand: publicProcedure
+  updateBrand: legacySetup
     .input(z.object({
       businessName: z.string().optional(),
       dbaName: z.string().optional(),
@@ -143,7 +151,7 @@ export const setupWizardRouter = router({
     }),
   
   // Step 3: Locations & Schedule
-  getLocations: publicProcedure.query(async () => {
+  getLocations: legacySetup.query(async () => {
     const { getDb } = await import("./db");
     const { locations } = await import("../drizzle/schema");
     
@@ -154,7 +162,7 @@ export const setupWizardRouter = router({
     return result;
   }),
   
-  createLocation: publicProcedure
+  createLocation: legacySetup
     .input(z.object({
       name: z.string().min(1),
       address: z.string().optional(),
@@ -178,7 +186,7 @@ export const setupWizardRouter = router({
       return { success: true };
     }),
   
-  updateLocation: publicProcedure
+  updateLocation: legacySetup
     .input(z.object({
       id: z.number(),
       name: z.string().optional(),
@@ -208,7 +216,7 @@ export const setupWizardRouter = router({
       return { success: true };
     }),
   
-  deleteLocation: publicProcedure
+  deleteLocation: legacySetup
     .input(z.object({
       id: z.number(),
     }))
@@ -226,7 +234,7 @@ export const setupWizardRouter = router({
     }),
   
   // Step 4: Programs & Services
-  getPrograms: publicProcedure.query(async () => {
+  getPrograms: legacySetup.query(async () => {
     const { getDb } = await import("./db");
     const { programs } = await import("../drizzle/schema");
     
@@ -237,7 +245,7 @@ export const setupWizardRouter = router({
     return result;
   }),
   
-  createProgram: publicProcedure
+  createProgram: legacySetup
     .input(z.object({
       name: z.string().min(1),
       type: z.enum(["membership", "class_pack", "drop_in", "private"]),
@@ -266,7 +274,7 @@ export const setupWizardRouter = router({
       return { success: true };
     }),
   
-  updateProgram: publicProcedure
+  updateProgram: legacySetup
     .input(z.object({
       id: z.number(),
       name: z.string().optional(),
@@ -301,7 +309,7 @@ export const setupWizardRouter = router({
       return { success: true };
     }),
   
-  deleteProgram: publicProcedure
+  deleteProgram: legacySetup
     .input(z.object({
       id: z.number(),
     }))
@@ -319,7 +327,7 @@ export const setupWizardRouter = router({
     }),
   
   // Load industry preset programs
-  loadPresetPrograms: publicProcedure
+  loadPresetPrograms: legacySetup
     .input(z.object({
       industry: z.enum(["martial_arts", "fitness", "yoga", "pilates", "other"]),
     }))
@@ -551,7 +559,7 @@ export const setupWizardRouter = router({
     }),
   
   // Step 5: Money, Targets & Constraints
-  getFinancials: publicProcedure.query(async () => {
+  getFinancials: legacySetup.query(async () => {
     const { getDb } = await import("./db");
     const { dojoSettings } = await import("../drizzle/schema");
     
@@ -589,7 +597,7 @@ export const setupWizardRouter = router({
     };
   }),
   
-  updateFinancials: publicProcedure
+  updateFinancials: legacySetup
     .input(z.object({
       monthlyRent: z.number().optional(),
       monthlyUtilities: z.number().optional(),
@@ -627,7 +635,7 @@ export const setupWizardRouter = router({
     }),
   
   // Step 6: Team & Roles
-  getTeamMembers: publicProcedure.query(async () => {
+  getTeamMembers: legacySetup.query(async () => {
     const { getDb } = await import("./db");
     const { teamMembers } = await import("../drizzle/schema");
     
@@ -638,7 +646,7 @@ export const setupWizardRouter = router({
     return result;
   }),
   
-  createTeamMember: publicProcedure
+  createTeamMember: legacySetup
     .input(z.object({
       name: z.string().min(1),
       role: z.enum(["owner", "manager", "instructor", "front_desk", "coach", "trainer", "assistant"]),
@@ -667,7 +675,7 @@ export const setupWizardRouter = router({
       return { success: true };
     }),
   
-  updateTeamMember: publicProcedure
+  updateTeamMember: legacySetup
     .input(z.object({
       id: z.number(),
       name: z.string().optional(),
@@ -702,7 +710,7 @@ export const setupWizardRouter = router({
       return { success: true };
     }),
   
-  deleteTeamMember: publicProcedure
+  deleteTeamMember: legacySetup
     .input(z.object({
       id: z.number(),
     }))
@@ -720,7 +728,7 @@ export const setupWizardRouter = router({
     }),
   
   // Step 7: Member Journey & Automations
-  getMemberJourney: publicProcedure.query(async () => {
+  getMemberJourney: legacySetup.query(async () => {
     const { getDb } = await import("./db");
     const { memberJourneyConfig } = await import("../drizzle/schema");
     
@@ -750,7 +758,7 @@ export const setupWizardRouter = router({
     return result[0];
   }),
   
-  updateMemberJourney: publicProcedure
+  updateMemberJourney: legacySetup
     .input(z.object({
       leadGreeting: z.string().optional(),
       contactPreference: z.enum(["sms", "email", "both"]).optional(),
@@ -788,7 +796,7 @@ export const setupWizardRouter = router({
     }),
   
   // Step 8: Complete Setup
-  completeSetup: publicProcedure
+  completeSetup: legacySetup
     .mutation(async () => {
       const { getDb } = await import("./db");
       const { dojoSettings, automationTemplates, automationSequences, automationSteps } = await import("../drizzle/schema");
@@ -860,7 +868,7 @@ export const setupWizardRouter = router({
     }),
   
   // Logo upload endpoint
-  uploadLogo: publicProcedure
+  uploadLogo: legacySetup
     .input(z.object({
       mode: z.enum(["light", "dark"]),
       fileData: z.string(), // base64 data URL
@@ -915,7 +923,7 @@ export const setupWizardRouter = router({
     }),
 
   // Step 9: Payment Processor Setup
-  getPaymentProcessor: publicProcedure.query(async () => {
+  getPaymentProcessor: legacySetup.query(async () => {
     const { getDb } = await import("./db");
     const { dojoSettings } = await import("../drizzle/schema");
     
@@ -941,7 +949,7 @@ export const setupWizardRouter = router({
     };
   }),
   
-  updatePaymentProcessor: publicProcedure
+  updatePaymentProcessor: legacySetup
     .input(z.object({
       processor: z.enum(["stripe", "square", "clover", "none"]),
       apiKey: z.string().optional(),
@@ -980,7 +988,7 @@ export const setupWizardRouter = router({
     }),
 
   // Get all setup data for review (Step 9)
-  getAllSetupData: publicProcedure.query(async () => {
+  getAllSetupData: legacySetup.query(async () => {
     const { getDb } = await import("./db");
     const { dojoSettings, locations, programs, teamMembers, memberJourneyConfig } = await import("../drizzle/schema");
     
@@ -1003,7 +1011,7 @@ export const setupWizardRouter = router({
   }),
 
   // Onboarding Status Check - Trigger modal for first-time users
-  checkOnboardingStatus: protectedProcedure.query(async ({ ctx }) => {
+  checkOnboardingStatus: legacySetup.query(async ({ ctx }) => {
     const { getDb } = await import("./db");
     const { organizations, programs, classes: classesTable, setupProgress } = await import("../drizzle/schema");
     const { eq, count } = await import("drizzle-orm");
@@ -1011,25 +1019,25 @@ export const setupWizardRouter = router({
     const db = await getDb();
     if (!db) throw new Error('Database not available');
     
-    if (!ctx.user?.organizationId) {
+    if (!ctx.currentOrganizationId) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
     
     // Get organization
-    const org = await db.select().from(organizations).where(eq(organizations.id, ctx.user.organizationId)).limit(1);
+    const org = await db.select().from(organizations).where(eq(organizations.id, ctx.currentOrganizationId)).limit(1);
     if (!org.length) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
     }
     
     // Check if setup is needed
     const hasLogo = !!org[0].logoUrl;
-    const programCount = await db.select({ count: count() }).from(programs).where(eq(programs.organizationId, ctx.user.organizationId));
-    const classCount = await db.select({ count: count() }).from(classesTable).where(eq(classesTable.organizationId, ctx.user.organizationId));
+    const programCount = await db.select({ count: count() }).from(programs).where(eq(programs.organizationId, ctx.currentOrganizationId));
+    const classCount = await db.select({ count: count() }).from(classesTable).where(eq(classesTable.organizationId, ctx.currentOrganizationId));
     
     const needsSetup = !hasLogo || programCount[0].count === 0 || classCount[0].count === 0;
     
     // Get setup progress
-    const progress = await db.select().from(setupProgress).where(eq(setupProgress.organizationId, ctx.user.organizationId)).limit(1);
+    const progress = await db.select().from(setupProgress).where(eq(setupProgress.organizationId, ctx.currentOrganizationId)).limit(1);
     const currentProgress = progress[0];
     
     // Check if snoozed
@@ -1048,7 +1056,7 @@ export const setupWizardRouter = router({
   }),
 
   // Snooze setup for 24 hours
-  snoozeSetup: protectedProcedure.input(z.object({
+  snoozeSetup: legacySetup.input(z.object({
     hours: z.number().min(1).max(168).default(24),
   })).mutation(async ({ ctx, input }) => {
     const { getDb } = await import("./db");
@@ -1058,17 +1066,17 @@ export const setupWizardRouter = router({
     const db = await getDb();
     if (!db) throw new Error('Database not available');
     
-    if (!ctx.user?.organizationId) {
+    if (!ctx.currentOrganizationId) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
     
     const snoozeUntil = new Date(Date.now() + input.hours * 60 * 60 * 1000);
     
-    const existing = await db.select().from(setupProgress).where(eq(setupProgress.organizationId, ctx.user.organizationId)).limit(1);
+    const existing = await db.select().from(setupProgress).where(eq(setupProgress.organizationId, ctx.currentOrganizationId)).limit(1);
     
     if (existing.length === 0) {
       await db.insert(setupProgress).values({
-        organizationId: ctx.user.organizationId,
+        organizationId: ctx.currentOrganizationId,
         snoozeUntil,
         currentStep: 1,
       });
@@ -1076,14 +1084,14 @@ export const setupWizardRouter = router({
       await db.update(setupProgress).set({
         snoozeUntil,
         updatedAt:new Date().toISOString(),
-      }).where(eq(setupProgress.organizationId, ctx.user.organizationId));
+      }).where(eq(setupProgress.organizationId, ctx.currentOrganizationId));
     }
     
     return { success: true, snoozeUntil };
   }),
 
   // Update setup progress
-  updateProgress: protectedProcedure.input(z.object({
+  updateProgress: legacySetup.input(z.object({
     currentStep: z.number().min(1).max(8),
     stepsCompleted: z.array(z.number()).optional(),
   })).mutation(async ({ ctx, input }) => {
@@ -1094,11 +1102,11 @@ export const setupWizardRouter = router({
     const db = await getDb();
     if (!db) throw new Error('Database not available');
     
-    if (!ctx.user?.organizationId) {
+    if (!ctx.currentOrganizationId) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
     
-    const existing = await db.select().from(setupProgress).where(eq(setupProgress.organizationId, ctx.user.organizationId)).limit(1);
+    const existing = await db.select().from(setupProgress).where(eq(setupProgress.organizationId, ctx.currentOrganizationId)).limit(1);
     
     const updateData = {
       currentStep: input.currentStep,
@@ -1108,11 +1116,11 @@ export const setupWizardRouter = router({
     
     if (existing.length === 0) {
       await db.insert(setupProgress).values({
-        organizationId: ctx.user.organizationId,
+        organizationId: ctx.currentOrganizationId,
         ...updateData,
       });
     } else {
-      await db.update(setupProgress).set(updateData).where(eq(setupProgress.organizationId, ctx.user.organizationId));
+      await db.update(setupProgress).set(updateData).where(eq(setupProgress.organizationId, ctx.currentOrganizationId));
     }
     
     return { success: true };
@@ -1121,7 +1129,7 @@ export const setupWizardRouter = router({
 
 
   // Upload file for import
-  uploadFile: protectedProcedure.input(z.object({
+  uploadFile: legacySetup.input(z.object({
     filename: z.string(),
     mimeType: z.string(),
     importType: z.enum(['programs', 'classes', 'pricing', 'staff', 'locations']),
@@ -1132,13 +1140,13 @@ export const setupWizardRouter = router({
     const db = await getDb();
     if (!db) throw new Error('Database not available');
     
-    if (!ctx.user?.organizationId) {
+    if (!ctx.currentOrganizationId) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
     
     // Create import record
-    const result = await db.insert(setupImports).values({
-      organizationId: ctx.user.organizationId,
+    const [result] = await db.insert(setupImports).values({
+      organizationId: ctx.currentOrganizationId,
       importType: input.importType,
       filename: input.filename,
       mimeType: input.mimeType,
@@ -1154,24 +1162,24 @@ export const setupWizardRouter = router({
   }),
 
   // Get import history
-  getImportHistory: protectedProcedure.input(z.object({
+  getImportHistory: legacySetup.input(z.object({
     importType: z.enum(['programs', 'classes', 'pricing', 'staff', 'locations']).optional(),
     limit: z.number().min(1).max(50).default(10),
   })).query(async ({ ctx, input }) => {
     const { getDb } = await import("./db");
     const { setupImports } = await import("../drizzle/schema");
-    const { eq, and, desc, limit } = await import("drizzle-orm");
+    const { eq, and, desc } = await import("drizzle-orm");
     
     const db = await getDb();
     if (!db) throw new Error('Database not available');
     
-    if (!ctx.user?.organizationId) {
+    if (!ctx.currentOrganizationId) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
     
     const where = input.importType 
-      ? and(eq(setupImports.organizationId, ctx.user.organizationId), eq(setupImports.importType, input.importType))
-      : eq(setupImports.organizationId, ctx.user.organizationId);
+      ? and(eq(setupImports.organizationId, ctx.currentOrganizationId), eq(setupImports.importType, input.importType))
+      : eq(setupImports.organizationId, ctx.currentOrganizationId);
     
     const imports = await db.select().from(setupImports)
       .where(where)
@@ -1182,7 +1190,7 @@ export const setupWizardRouter = router({
   }),
 
   // Undo last import (soft delete)
-  undoLastImport: protectedProcedure.input(z.object({
+  undoLastImport: legacySetup.input(z.object({
     importId: z.number(),
   })).mutation(async ({ ctx, input }) => {
     const { getDb } = await import("./db");
@@ -1192,13 +1200,13 @@ export const setupWizardRouter = router({
     const db = await getDb();
     if (!db) throw new Error('Database not available');
     
-    if (!ctx.user?.organizationId) {
+    if (!ctx.currentOrganizationId) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
     
     // Verify ownership
     const importRecord = await db.select().from(setupImports).where(eq(setupImports.id, input.importId)).limit(1);
-    if (!importRecord.length || importRecord[0].organizationId !== ctx.user.organizationId) {
+    if (!importRecord.length || importRecord[0].organizationId !== ctx.currentOrganizationId) {
       throw new TRPCError({ code: 'FORBIDDEN' });
     }
     

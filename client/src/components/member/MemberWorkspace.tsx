@@ -762,10 +762,10 @@ function BookingPanel({ person }: { person: Person }) {
           <div className="mp-grow">
             <strong>{c.name}</strong>
             <p>{meetingLabel(c)}{c.room ? " · " + c.room : ""}</p>
-            <p>{c.booked ? "Enrolled" : c.waiting ? "Waitlisted · automatic enrollment when a seat opens" :
-              !active ? "Active membership required" : c.available ? c.available + " seats open" : "Full"}</p>
+            <p>{c.booked ? "Enrolled" : c.waiting ? (c.restriction ? "Waitlist on hold · " + c.restriction : "Waitlisted · automatic enrollment when a seat opens") : c.restriction ? c.restriction :
+              !active ? "Active membership required" : c.available ? c.available === 1 ? "1 seat open" : c.available + " seats open" : "Full"}</p>
           </div>
-          {(active || c.booked || c.waiting) && <button
+          {((active && !c.restriction) || c.booked || c.waiting) && <button
             className={c.booked || c.waiting ? "mp-alt" : "mp-primary"}
             disabled={booking.isPending || query.isFetching}
             onClick={() => {

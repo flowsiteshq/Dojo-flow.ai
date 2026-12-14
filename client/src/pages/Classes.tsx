@@ -372,7 +372,7 @@ function ClassRoster({ course, close }: { course: Course; close: () => void }) {
   const configure = trpc.workspace.setBooking.useMutation({
     onSuccess: result => {
       void booking.refetch();
-      toast.success(result.enabled ? "Member enrollment opened" : "Member enrollment closed");
+      toast.success(result.enabled ? "Rules saved · booking open" : "Rules saved · booking closed");
     },
     onError: err => toast.error(err.message),
   });
@@ -443,20 +443,34 @@ function ClassRoster({ course, close }: { course: Course; close: () => void }) {
             {roster.data?.length ?? "—"} / {course.capacity} enrolled
           </DialogDescription>
         </DialogHeader>
-        {booking.data && (booking.data.enabled || (course.recurringPattern && course.recurringPattern !== "one_time" && booking.data.canManage)) && (
-          <div className="rounded-xl border p-3 text-sm">
-            <label className="flex items-center gap-2 font-semibold">
-              <input type="checkbox" checked={booking.data.enabled}
-                disabled={!booking.data.canManage || configure.isPending || booking.isFetching}
-                onChange={e => {
-                  const enabled = e.target.checked;
-                  if (enabled && !window.confirm("Open the entire series to every active student in this school? No age, program, rank or payment checks apply. Waitlisted students will be enrolled automatically when space opens.")) return;
-                  configure.mutate({classId: course.id, enabled});
-                }} />
-              Member booking · entire series
-            </label>
-            <p className="mt-1 text-xs leading-relaxed">All active students can enroll for free. Members can cancel their place. Open seats go to the next active student on the waitlist.</p>
-          </div>
+        {booking.isError && <p role="alert">Unable to load member booking settings. <button onClick={()=>void booking.refetch()}>Retry</button></p>}
+        {booking.data?.canManage && (booking.data.enabled || (course.recurringPattern && course.recurringPattern !== "one_time")) && (
+          <details className="rounded-xl border p-3 text-sm">
+            <summary className="cursor-pointer font-semibold">Member booking · {booking.data.enabled ? "Open" : "Closed"}</summary>
+            <form key={JSON.stringify(booking.data)} className="mt-3 grid gap-3" onSubmit={event=>{
+              event.preventDefault();
+              const data=new FormData(event.currentTarget);
+              const val=(name:string)=>String(data.get(name)??"").trim();
+              const minAge=val("min")?Number(val("min")):null;
+              const maxAge=val("max")?Number(val("max")):null;
+              if(minAge!==null&&maxAge!==null&&minAge>maxAge){toast.error("Minimum age cannot exceed maximum age.");return;}
+              const enabled=data.has("open");
+              if(enabled&&!booking.data?.enabled&&!window.confirm("Open this series to all active students who meet the saved requirements? Waitlist admission is automatic. No fees will be charged."))return;
+              configure.mutate({classId:course.id,enabled,limits:{minAge,maxAge,program:val("program"),belt:val("belt"),clearTuition:data.has("tuition")}});
+            }}>
+              <label><input name="open" type="checkbox" defaultChecked={booking.data.enabled}/> Allow enrollment for the entire series</label>
+              <p className="text-xs leading-relaxed">Leave fields blank for no restriction. Age uses date of birth. Program and belt must match the student record exactly, ignoring case.</p>
+              <div className="grid grid-cols-2 gap-2">
+                <label>Minimum age<input className="block w-full rounded-lg border bg-transparent p-2" name="min" type="number" min={0} max={125} defaultValue={booking.data.limits?.minAge??""}/></label>
+                <label>Maximum age<input className="block w-full rounded-lg border bg-transparent p-2" name="max" type="number" min={0} max={125} defaultValue={booking.data.limits?.maxAge??""}/></label>
+                <label>Program<input className="block w-full rounded-lg border bg-transparent p-2" name="program" maxLength={100} defaultValue={booking.data.limits?.program??""}/></label>
+                <label>Belt rank<input className="block w-full rounded-lg border bg-transparent p-2" name="belt" maxLength={100} defaultValue={booking.data.limits?.belt??""}/></label>
+              </div>
+              <label><input name="tuition" type="checkbox" defaultChecked={!!booking.data.limits?.clearTuition}/> Require no overdue tuition</label>
+              <p className="text-xs leading-relaxed">Applies to new member bookings and automatic waitlist admission. Existing enrollments and manual staff decisions are unchanged. No fees are charged.</p>
+              <button disabled={configure.isPending||booking.isFetching} className="rounded-lg bg-red-700 px-4 py-2 font-semibold text-white" type="submit">{configure.isPending?"Saving…":"Save booking rules"}</button>
+            </form>
+          </details>
         )}
         <div className="ac-segment">
           {["Class roster", "Enroll students"].map((s, i) => (
