@@ -155,7 +155,7 @@ export function PublicFrame({ title, children }: FrameProps) {
             ))}
           </nav>
         </div>
-      </footer>
+      <div style={{textAlign:"center",fontSize:"0.8125rem",padding:"12px 16px",color:"#94a3b8"}}><a href="https://flow-sites.com/free-website-offer" target="_blank" rel="noopener noreferrer" style={{color:"inherit",textDecoration:"underline"}}>Created by FlowSites</a></div></footer>
     </div>
   );
 }
